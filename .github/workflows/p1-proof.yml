@@ -1274,7 +1274,6 @@ jobs:
   # and says "not run" when no target was needed: a language that did not run is never reported as passed.
   fuzz-target:
     needs: [scope, fuzz-plan]
-    if: ${{ needs.scope.outputs.mode != 'light' && contains(needs.fuzz-plan.outputs.selected, format('|{0}:{1}|', matrix.lang, matrix.name)) }}
     name: "proof / fuzz-target (${{ matrix.lang }} ${{ matrix.name }})"
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1345,55 +1344,66 @@ jobs:
     env:
       TARGET: ${{ matrix.name }}
     steps:
+      - id: selected
+        env:
+          TARGET_LANG: ${{ matrix.lang }}
+          TARGET_NAME: ${{ matrix.name }}
+          SELECTED: ${{ needs.fuzz-plan.outputs.selected }}
+        run: |
+          case "$SELECTED" in
+            *"|$TARGET_LANG:$TARGET_NAME|"*) echo 'run=true' >> "$GITHUB_OUTPUT" ;;
+            *) echo 'run=false' >> "$GITHUB_OUTPUT" ;;
+          esac
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ steps.selected.outputs.run == 'true' }}
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        if: ${{ matrix.lang == 'go' }}
+        if: ${{ steps.selected.outputs.run == 'true' && matrix.lang == 'go' }}
         with:
           go-version: "1.27.2"
           cache-dependency-path: go/go.sum   # the module is in go/, not at the root (#94)
       - name: Go, 60 seconds
-        if: ${{ matrix.lang == 'go' }}
+        if: ${{ steps.selected.outputs.run == 'true' && matrix.lang == 'go' }}
         run: |
           cd go
           go test -run '^$' -fuzz "^Fuzz${TARGET}\$" -fuzztime 60s ./...
       # The fuzz jobs can fail: a committed canary input is a failure when CIC_FUZZ_CANARY is set.
       - name: Seeded proof, the canary turns this Go target red
-        if: ${{ matrix.lang == 'go' }}
+        if: ${{ steps.selected.outputs.run == 'true' && matrix.lang == 'go' }}
         run: |
           set +e
           (cd go && CIC_FUZZ_CANARY=1 go test -run "^Fuzz${TARGET}\$" ./...)
           test $? -ne 0 || { echo "Go canary did not fail for $TARGET"; exit 1; }
       - name: Rust nightly, and the pinned toolchain that builds the cached cargo-fuzz
-        if: ${{ matrix.lang == 'rust' }}
+        if: ${{ steps.selected.outputs.run == 'true' && matrix.lang == 'rust' }}
         run: |
           rustup toolchain install nightly-2026-10-17 --profile minimal
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
       - name: Tool, cargo-fuzz (pinned)
-        if: ${{ matrix.lang == 'rust' }}
+        if: ${{ steps.selected.outputs.run == 'true' && matrix.lang == 'rust' }}
         uses: ./.github/actions/cached-tool
         with:
           kind: cargo
           name: cargo-fuzz
           spec: cargo-fuzz@0.13.2
       - name: Environment for the evidence record
-        if: ${{ matrix.lang == 'rust' }}
+        if: ${{ steps.selected.outputs.run == 'true' && matrix.lang == 'rust' }}
         continue-on-error: true
         run: |
           mkdir -p "$RUNNER_TEMP/env"
           python3 tools/test-evidence/evidence.py env --fields tool:cargo-fuzz,runner --toolchain nightly-2026-10-17 --out "$RUNNER_TEMP/env/env.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ matrix.lang == 'rust' }}
+        if: ${{ steps.selected.outputs.run == 'true' && matrix.lang == 'rust' }}
         continue-on-error: true
         with:
           name: env-fuzz-${{ matrix.name }}
           path: ${{ runner.temp }}/env/env.json
           if-no-files-found: warn
       - name: Rust, 60 seconds
-        if: ${{ matrix.lang == 'rust' }}
+        if: ${{ steps.selected.outputs.run == 'true' && matrix.lang == 'rust' }}
         working-directory: rust
         run: cargo +nightly-2026-10-17 fuzz run "$TARGET" -- -max_total_time=60
       - name: Seeded proof, the canary turns this Rust target red
-        if: ${{ matrix.lang == 'rust' }}
+        if: ${{ steps.selected.outputs.run == 'true' && matrix.lang == 'rust' }}
         run: |
           set +e
           (cd rust && CIC_FUZZ_CANARY=1 cargo +nightly-2026-10-17 fuzz run "$TARGET" fuzz/canary/CANARY)
@@ -1416,7 +1426,7 @@ jobs:
         run: |
           test "$SCOPE" = success
           case "$RESULT" in
-            success) echo "fuzz: every target of the matrix passed: $MATRIX" ;;
+            success) if [ "$MATRIX_COUNT" -eq 0 ]; then echo "fuzz: not run - no target is needed for this diff"; else echo "fuzz: every selected target passed: $MATRIX"; fi ;;
             skipped) test "$MATRIX_COUNT" = 0 || { echo "the fuzz targets were needed ($MATRIX) and did not run"; exit 1; }
                      echo "fuzz: not run - no target is needed for this diff" ;;
             *) echo "a fuzz target failed ($RESULT)"; exit 1 ;;

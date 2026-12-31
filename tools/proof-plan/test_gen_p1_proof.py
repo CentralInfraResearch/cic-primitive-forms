@@ -122,10 +122,14 @@ class Generated(unittest.TestCase):
         self.assertIn("fuzz-plan", target["needs"])
         self.assertEqual(set(target["strategy"]["matrix"]), {"include"})
         self.assertEqual(len(target["strategy"]["matrix"]["include"]), 30)
-        self.assertIn("needs.fuzz-plan.outputs.selected", target["if"])
-        self.assertIn("matrix.lang", target["if"])
-        self.assertIn("matrix.name", target["if"])
-        self.assertIn("needs.fuzz-plan.outputs.selected", target["if"])
+        self.assertNotIn("if", target)
+        selector = target["steps"][0]
+        self.assertEqual(selector["id"], "selected")
+        self.assertIn("needs.fuzz-plan.outputs.selected", selector["env"]["SELECTED"])
+        self.assertIn("TARGET_LANG", selector["run"])
+        self.assertIn("TARGET_NAME", selector["run"])
+        self.assertTrue(all("steps.selected.outputs.run" in step.get("if", "")
+                            for step in target["steps"][1:]))
         self.assertIn("matrix.lang", target["name"])
         self.assertIn("matrix.name", target["name"])
         self.assertNotIn("matrix.target", str(target))
@@ -138,6 +142,7 @@ class Generated(unittest.TestCase):
         self.assertIn('echo "matrix_count=$MATRIX_COUNT"', select)
         aggregate_run = aggregator["steps"][0]["run"]
         self.assertIn('test "$MATRIX_COUNT" = 0', aggregate_run)
+        self.assertIn('if [ "$MATRIX_COUNT" -eq 0 ]', aggregate_run)
 
     def test_quality_aggregate_allows_only_zero_count_diff_jobs_to_skip(self):
         quality = PROOF["jobs"]["quality"]
