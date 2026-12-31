@@ -477,7 +477,9 @@ class FastFullTests(unittest.TestCase):
         self.assertIn("diff-gamma", _needs(self.jobs["fast-list"]))
         self.assertIn("total_shards=", self.jobs["fast-list"]["steps"][-2]["run"])
         self.assertIn('--shard-count "$GAMMA_SHARDS"', self.text)
-        self.assertIn('"$GOMUTANTS_SHARDS"', self.jobs["fast-mutation-go"]["steps"][-2]["run"])
+        go_run = self.jobs["fast-mutation-go"]["steps"][-2]["run"]
+        self.assertIn('SHARD=$(( ${{ matrix.shard }} + 1 ))', go_run)
+        self.assertIn('--shard "$SHARD/$GOMUTANTS_SHARDS"', go_run)
 
     def test_classic_full_budget_reserves_the_concurrent_eight_shard_shadow(self):
         planner = self.jobs["plan"]

@@ -934,7 +934,8 @@ jobs:
         run: |
           # The tests read ../corpus and ../testdata, so the snapshot go-mutants copies must be the repository root: a workspace file at the root names the module.
           go work init ./go
-          go-mutants run --profile all --shard ${{ matrix.shard }}/"$GOMUTANTS_SHARDS" --jobs 4 --report json
+          SHARD=$(( ${{ matrix.shard }} + 1 ))
+          go-mutants run --profile all --shard "$SHARD/$GOMUTANTS_SHARDS" --jobs 4 --report json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: gomutants-report-${{ matrix.shard }}
