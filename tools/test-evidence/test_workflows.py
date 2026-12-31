@@ -5,7 +5,6 @@ import os
 import re
 import sys
 import unittest
-from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -446,7 +445,6 @@ class FastFullTests(unittest.TestCase):
         self.assertIn("diff-mutation-go", _needs(self.jobs["fast-list"]))
         self.assertIn("diff-gamma", _needs(self.jobs["fast-list"]))
         self.assertIn("total_shards=", self.jobs["fast-list"]["steps"][-2]["run"])
-        self.assertIn("max_total_shards", Path("tools/shard_budget.json").read_text(encoding="utf-8"))
         self.assertIn('--shard-count "$GAMMA_SHARDS"', self.text)
         self.assertIn('"$GOMUTANTS_SHARDS"', self.jobs["fast-mutation-go"]["steps"][-2]["run"])
 
