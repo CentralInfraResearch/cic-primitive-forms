@@ -22,8 +22,6 @@ env:
   # cargo-gamma runs every mutator family except the three that took 70% of a whole-tree run and found no survivor in it (literal, stmt, loop): the code
   # that exists is covered for them, and the diff mode still runs every family on the code a pull request changes.
   GAMMA_MUTATORS: "all,!literal,!stmt,!loop"
-  GAMMA_SHARDS: "6"
-  GOMUTANTS_SHARDS: "3"
 jobs:
   # Is this push the tree of a pull request head that was already checked? Then the checks of a push would repeat themselves (tools/inherited_tree.py,
   # .github/workflows/inherit.yml). The jobs that a push runs wait for this one; a skipped or failed answer is "no", and they run.
@@ -433,8 +431,8 @@ jobs:
           echo "listed: rust $rust, go $go"
           test "$rust" -gt 0 && test "$go" -gt 0   # a listing that found nothing must not turn into one empty shard
           echo "go_mutants=$go" >> "$GITHUB_OUTPUT"   # the gate checks the shards' verdicts against it (#94)
-          python3 tools/shard_count.py --lang rust --mutants "$rust" --github-output "$GITHUB_OUTPUT"
-          python3 tools/shard_count.py --lang go --mutants "$go" --github-output "$GITHUB_OUTPUT"
+          # Eight shadow-gamma shards run beside the classic whole-tree Rust/Go shards.
+          python3 tools/shard_count.py --combined --reserved-shards 8 --rust-mutants "$rust" --go-mutants "$go" --github-output "$GITHUB_OUTPUT"
 
   quality-mutation-rust:
     needs: [scope, plan]
@@ -626,8 +624,8 @@ jobs:
           echo "mutants in the diff: rust $rust, go $go"
           echo "rust_mutants=$rust" >> "$GITHUB_OUTPUT"
           echo "go_mutants=$go" >> "$GITHUB_OUTPUT"
-          python3 tools/shard_count.py --lang rust --mutants "$rust" --github-output "$GITHUB_OUTPUT"
-          python3 tools/shard_count.py --lang go --mutants "$go" --github-output "$GITHUB_OUTPUT"
+          # diff-gamma is the one additional mutation job in this phase.
+          python3 tools/shard_count.py --combined --reserved-shards 1 --rust-mutants "$rust" --go-mutants "$go" --github-output "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: rust-diff-listed
@@ -815,8 +813,15 @@ jobs:
   # The gate (tools/quality_gate.py, --gamma-reports and --gomutants-reports) wants every listed mutant measured by exactly one shard, as for the classic tools.
   # Only a pull request in full mode runs these; the nightly FULL and a run by hand take the classic jobs above.
   fast-list:
-    needs: scope
-    if: ${{ needs.scope.outputs.engine == 'fast' }}
+    # Finish diff mutation jobs before starting full-population shards, keeping the run-wide ceiling exact.
+    needs: [scope, diff-plan, diff-mutation-rust, diff-mutation-go, diff-gamma]
+    if: ${{ always() && !cancelled() && needs.scope.outputs.engine == 'fast' }}
+    outputs:
+      rust_n: ${{ steps.plan.outputs.rust_n }}
+      rust_shards: ${{ steps.plan.outputs.rust_shards }}
+      go_n: ${{ steps.plan.outputs.go_n }}
+      go_shards: ${{ steps.plan.outputs.go_shards }}
+      total_shards: ${{ steps.plan.outputs.total_shards }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -833,10 +838,33 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/fast"
           (cd rust && cargo +"$RUST_TOOLCHAIN" gamma list mutants --mutators "$GAMMA_MUTATORS" --json) > "$RUNNER_TEMP/fast/gamma-listed.json"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: "1.27.2"
+          cache-dependency-path: go/go.sum
+      - name: Tool, go-mutants (pinned)
+        uses: ./.github/actions/cached-tool
+        with:
+          kind: go
+          name: go-mutants
+          spec: github.com/P4suta/go-mutants/cmd/go-mutants@v0.0.0-20261021125843-e9c9682eed15
+      - name: The Go mutants there are
+        run: |
+          go work init ./go
+          go-mutants list --profile all --json > "$RUNNER_TEMP/fast/go-listed.json"
+      - id: plan
+        run: |
+          rust=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$RUNNER_TEMP/fast/gamma-listed.json")
+          go=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["mutants"]))' "$RUNNER_TEMP/fast/go-listed.json")
+          test "$rust" -gt 0 && test "$go" -gt 0
+          python3 tools/shard_count.py --combined --rust-mutants "$rust" --go-mutants "$go" --github-output "$GITHUB_OUTPUT"
+          echo "fast mutation shards: Rust=$rust, Go=$go, total=$(grep '^total_shards=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)/19"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: fast-gamma-listed
-          path: ${{ runner.temp }}/fast/gamma-listed.json
+          name: fast-mutants-listed
+          path: |
+            ${{ runner.temp }}/fast/gamma-listed.json
+            ${{ runner.temp }}/fast/go-listed.json
           if-no-files-found: error
 
   fast-mutation-rust:
@@ -847,7 +875,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5]   # GAMMA_SHARDS above; the gate fails if a shard is missing
+        shard: ${{ fromJSON(needs.fast-list.outputs.rust_shards) }}
+    env:
+      GAMMA_SHARDS: ${{ needs.fast-list.outputs.rust_n }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/upstream-pinned
@@ -872,14 +902,16 @@ jobs:
           if-no-files-found: error
 
   fast-mutation-go:
-    needs: scope
+    needs: [scope, fast-list]
     if: ${{ needs.scope.outputs.engine == 'fast' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]   # GOMUTANTS_SHARDS above (go-mutants counts shards from 1)
+        shard: ${{ fromJSON(needs.fast-list.outputs.go_shards) }}
+    env:
+      GOMUTANTS_SHARDS: ${{ needs.fast-list.outputs.go_n }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/upstream-pinned

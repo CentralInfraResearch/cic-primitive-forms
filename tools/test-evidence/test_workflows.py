@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import unittest
+from pathlib import Path
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -417,7 +418,11 @@ class FastFullTests(unittest.TestCase):
     def test_only_a_pull_request_in_full_mode_is_measured_by_the_fast_tools(self):
         self.assertIn('[ "$mode" = full ] && [ "$EVENT" = pull_request ] && engine=fast', self.text)
         for name in self.FAST:
-            self.assertEqual(self.jobs[name]["if"], "${{ needs.scope.outputs.engine == 'fast' }}", name)
+            if name == "fast-list":
+                self.assertIn("needs.scope.outputs.engine == 'fast'", self.jobs[name]["if"])
+                self.assertIn("always()", self.jobs[name]["if"])
+            else:
+                self.assertEqual(self.jobs[name]["if"], "${{ needs.scope.outputs.engine == 'fast' }}", name)
         for name in self.CLASSIC:
             self.assertIn("mode == 'full' && needs.scope.outputs.engine == 'classic'", self.jobs[name]["if"], name)
 
@@ -434,11 +439,26 @@ class FastFullTests(unittest.TestCase):
         self.assertIn('fast_not && test "$PLAN" = success', self.text)
 
     def test_every_shard_the_gate_expects_has_a_matrix_entry(self):
-        env = self.p1["env"]
-        self.assertEqual(self.jobs["fast-mutation-rust"]["strategy"]["matrix"]["shard"], list(range(int(env["GAMMA_SHARDS"]))))
-        self.assertEqual(self.jobs["fast-mutation-go"]["strategy"]["matrix"]["shard"], list(range(1, int(env["GOMUTANTS_SHARDS"]) + 1)))
+        self.assertEqual(self.jobs["fast-mutation-rust"]["strategy"]["matrix"]["shard"], "${{ fromJSON(needs.fast-list.outputs.rust_shards) }}")
+        self.assertEqual(self.jobs["fast-mutation-go"]["strategy"]["matrix"]["shard"], "${{ fromJSON(needs.fast-list.outputs.go_shards) }}")
+        self.assertIn("--combined --rust-mutants", self.jobs["fast-list"]["steps"][-2]["run"])
+        self.assertIn("diff-mutation-rust", _needs(self.jobs["fast-list"]))
+        self.assertIn("diff-mutation-go", _needs(self.jobs["fast-list"]))
+        self.assertIn("diff-gamma", _needs(self.jobs["fast-list"]))
+        self.assertIn("total_shards=", self.jobs["fast-list"]["steps"][-2]["run"])
+        self.assertIn("max_total_shards", Path("tools/shard_budget.json").read_text(encoding="utf-8"))
         self.assertIn('--shard-count "$GAMMA_SHARDS"', self.text)
         self.assertIn('"$GOMUTANTS_SHARDS"', self.jobs["fast-mutation-go"]["steps"][-2]["run"])
+
+    def test_classic_full_budget_reserves_the_concurrent_eight_shard_shadow(self):
+        planner = self.jobs["plan"]
+        run = next(st["run"] for st in planner["steps"] if st.get("id") == "c")
+        self.assertIn("--combined --reserved-shards 8 --rust-mutants", run)
+
+    def test_diff_phase_reserves_diff_gamma_inside_shared_ceiling(self):
+        planner = self.jobs["diff-plan"]
+        run = next(st["run"] for st in planner["steps"] if st.get("id") == "c")
+        self.assertIn("--combined --reserved-shards 1 --rust-mutants", run)
 
     def test_the_fast_tools_are_pinned_and_the_shard_report_must_exist(self):
         self.assertIn("cargo-gamma@0.3.0", self.text)
