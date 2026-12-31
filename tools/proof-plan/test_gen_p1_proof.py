@@ -43,6 +43,13 @@ class Generated(unittest.TestCase):
         j = PROOF["jobs"]["proof-plan"]
         self.assertEqual(j["uses"], "./.github/workflows/proof-plan.yml")
         self.assertEqual(j["needs"], "inherit")
+
+    def test_base_planner_is_selected_only_when_its_graph_cache_helper_exists(self):
+        j = PROOF["jobs"]["proof-plan"]
+        planner = PLANNER["jobs"]["plan"]
+        choose = next(s["run"] for s in planner["steps"] if s.get("name") == "Choose the planner (from the base of a pull request if it has one, else the code under test)")
+        self.assertIn('git cat-file -e "$BASE_SHA:tools/proof-plan/plan.py"', choose)
+        self.assertIn('git cat-file -e "$BASE_SHA:tools/proof-plan/graph_cache.py"', choose)
         self.assertEqual(j["with"]["graph_baseline_kind"],
                          "${{ github.event_name == 'pull_request' && 'pr-target' || inputs.graph_baseline_kind || 'full' }}")
         self.assertIn("graph_baseline_sha", j["with"])
@@ -187,6 +194,33 @@ class Generated(unittest.TestCase):
         j = PROOF["jobs"]["proof-mutplan"]
         self.assertTrue(j["continue-on-error"])
         self.assertEqual(j["needs"], ["scope", "inherit"])
+
+    def test_missing_nightly_workflow_means_no_prediction_but_other_api_errors_fail(self):
+        import subprocess
+        import tempfile
+
+        job = PROOF["jobs"]["proof-mutplan"]
+        script = next(s["run"] for s in job["steps"] if s.get("name") == "The last nightly FULL on main")
+        for mode, expected_rc in (("missing-workflow", 0), ("other-error", 2)):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as d:
+                bindir = os.path.join(d, "bin")
+                os.mkdir(bindir)
+                gh = os.path.join(bindir, "gh")
+                with open(gh, "w", encoding="utf-8") as f:
+                    f.write("#!/bin/sh\n")
+                    f.write('if [ "$GH_FAKE_MODE" = missing-workflow ]; then echo "HTTP 404: workflow nightly.yml not found on the default branch" >&2; exit 1; fi\n')
+                    f.write("echo 'synthetic API error' >&2\nexit 2\n")
+                os.chmod(gh, 0o755)
+                env = os.environ.copy()
+                env.update({"PATH": bindir + os.pathsep + env["PATH"], "GH_FAKE_MODE": mode,
+                            "RUNNER_TEMP": d, "GITHUB_OUTPUT": os.path.join(d, "output")})
+                p = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script],
+                                   env=env, text=True, capture_output=True)
+                self.assertEqual(p.returncode, expected_rc, p.stderr)
+                if mode == "missing-workflow":
+                    self.assertIn("no prediction; the full mutation set remains selected", p.stdout)
+                else:
+                    self.assertIn("synthetic API error", p.stderr)
 
     def test_every_shell_script_of_the_two_workflows_parses(self):
         """A quoting slip in a `run:` block fails only when the step runs, and a job with continue-on-error hides it behind a green mark."""

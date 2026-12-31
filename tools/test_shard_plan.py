@@ -192,14 +192,16 @@ class WorkflowTests(unittest.TestCase):
 
 
 class TriggerTests(unittest.TestCase):
-    """A pull request that changes only a file p1 uses must still run p1: otherwise the check it is subject to can be skipped. Since #97
-    p1 runs on every pull request (its checks are required by the ruleset of main), which holds it for every file at once; a path filter
-    would bring the question back."""
+    """The proof-primary workflow is the required pull-request gate; legacy p1 is called sequentially by nightly."""
 
-    def test_p1_runs_on_every_pull_request(self):
-        text = read(os.path.join(HERE, "..", ".github", "workflows", "p1.yml"))
+    def test_proof_primary_runs_on_every_pull_request(self):
+        text = read(os.path.join(HERE, "..", ".github", "workflows", "p1-proof.yml"))
         self.assertRegex(text, r"(?m)^  pull_request:(\s*#.*)?$")
         self.assertNotRegex(text, r"(?m)^    paths: \[")
+
+    def test_legacy_p1_is_not_a_parallel_pull_request_gate(self):
+        text = read(os.path.join(HERE, "..", ".github", "workflows", "p1.yml"))
+        self.assertNotRegex(text, r"(?m)^  pull_request:(\s*#.*)?$")
 
 
 # (name, old, new): each must occur once in shard_plan.py and make a test of PlanTests fail

@@ -380,13 +380,18 @@ class ChainReviewTests(unittest.TestCase):
 
 @unittest.skipIf(yaml is None, "no PyYAML")
 class EveryPullRequestTests(unittest.TestCase):
-    """#97: the checks of p1 are required on main, so p1 must report them on every pull request."""
+    """The proof-primary workflow reports the PR gate; the legacy full P1 is run sequentially by nightly."""
 
-    def test_p1_has_no_path_filter_on_pull_requests(self):
-        p1, _ = load("p1.yml")
-        triggers = p1[True] if True in p1 else p1["on"]   # PyYAML reads the key `on` as True
+    def test_proof_primary_has_no_path_filter_on_pull_requests(self):
+        proof, _ = load("p1-proof.yml")
+        triggers = proof[True] if True in proof else proof["on"]   # PyYAML reads the key `on` as True
         self.assertIn("pull_request", triggers)
         self.assertFalse((triggers["pull_request"] or {}).get("paths"))
+
+    def test_legacy_p1_does_not_run_in_parallel_on_pull_requests(self):
+        p1, _ = load("p1.yml")
+        triggers = p1[True] if True in p1 else p1["on"]
+        self.assertNotIn("pull_request", triggers)
 
 
 def _needs(job):
