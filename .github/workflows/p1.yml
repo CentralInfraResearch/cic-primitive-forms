@@ -12,7 +12,6 @@ on:
         default: false
   push:
     branches: ["main"]
-  pull_request:   # every pull request (#97): its checks are required by the ruleset of main, and a change with no product code is a cheap diff
 permissions:
   contents: read
 env:

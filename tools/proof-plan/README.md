@@ -1,12 +1,14 @@
-# Proof-aware execution planner (report only)
+# Proof-aware execution planner
 
 Question asked before expensive work: **is there already valid evidence that makes this work unnecessary?** This directory is the first
 consumer of the verification kernel studied on the branch `lab/verification` (its method, probes and measurements are in
-`lab/RESULTS.md` there). It does not change what any gate of `p1` means, skips nothing, and no other workflow depends on it.
+`lab/RESULTS.md` there). It does not change the meaning of any P1 gate. In the CIR fork's first proof-primary rollout, the generated `p1-proof.yml`
+is the only P1 workflow triggered by a pull request; full P1 remains the reference on main, nightly and manual runs.
 
 ## What it does now
 
-Workflow `proof-plan.yml` (not a required check, `continue-on-error`) on pull requests and on pushes to `main`:
+The reusable `proof-plan.yml` phases run inside `p1-proof.yml`; the standalone workflow remains available on main pushes and manual runs to produce
+independent evidence for later plans. It is not directly triggered by pull requests.
 
 1. makes the **evidence of the tree** for every Go and Rust test: the Merkle key of the closure of the test (graph of the lab's extractors:
    `extractor/typeddeps`, `extractor/scipdeps`), the constructs in it and whether the analysis was complete, the digest of the data files,
@@ -16,19 +18,61 @@ Workflow `proof-plan.yml` (not a required check, `continue-on-error`) on pull re
 3. finds the **evidence of an earlier run** (`find_prev.py`): the artifact `proof-evidence` of the newest successful run on `main` whose commit
    is an ancestor of the tested commit (not only the parent: the nearest ancestor that has evidence);
 4. lets the kernel (`evidence.py`) decide each test: `REUSE_ELIGIBLE`, `RERUN_REQUIRED`, `UNVERIFIABLE`; `NO_EVIDENCE` when there is none;
-5. **runs the tests anyway** with the commands of `p1` and sets each decision against what the test did (`record.py`): a reuse the test
-   contradicts is `FALSE_REUSE`;
+5. in a standalone evidence run, **runs the tests** with the commands of `p1` and sets each decision against what the test did (`record.py`); in `p1-proof`,
+   `select_tests.py` carries only authorized `REUSE_ELIGIBLE` tests and executes the rest. A reuse the test contradicts is `FALSE_REUSE`;
 6. writes the **Proof-Aware Execution Report** to the job summary and leaves `evidence.json` (this tree with the observed verdicts) as the
    artifact for the next run. A test whose key did not move and whose outcome flipped is marked `unstable` and is not reused.
 
 Everything without a rule of its own (mutation, coverage, fuzzing, parity, lint, the engine harnesses ...) is EXECUTE: the planner does not
 decide it, and a reuse right earned for tests is not a right for them. A skipped job is never a success.
 
-## What it does not do, yet
+## Object-scoped diff mutation tests
 
-- It skips nothing. Turning decisions into a plan that the jobs obey is a later step, taken only after real runs show `FALSE_REUSE = 0` and a
-  net saving that is measured (the report counts the cost of the planner against the test time it could have spared; Rust has no per-test
-  time, so it is not counted).
+The Go diff-mutation executor can use the proof planner's typeddeps graph to run only the top-level Go tests that reach the object changed by
+an individual mutant. The Rust diff-mutation job groups mutants with the same proven test closure and forwards libtest `--skip` filters to
+cargo-mutants. Rust groups are narrowed only when the exact planner inventory and SCIP entries match; libtest substring collisions, unknown
+mutants, missing maps, stale commit bindings, opaque or incomplete closures, and any other ambiguity use the complete Rust test suite.
+Tests with opaque closures are included in every selected set.
+
+Both maps are bound to the exact tested commit and emitted only when the planner came from `main`, the extractor passed its measured
+qualification, and the graph is acceptable. The Rust path first runs the full unmutated test baseline, then uses cargo-mutants' documented
+baseline-skip mode for each group; it aggregates the per-group outcomes only after verifying that every shard mutant appears exactly once.
+
+This changes only the test command used to score diff mutants in the PR path. It does not change the mutant census, shard ownership, timeout,
+verdict ledger, quality threshold, the full Go/Rust mutation runs, or the fast full-suite engines. Rust test filters use libtest substring skips,
+so the scope builder refuses narrowing when it cannot prove that the exclusions leave every selected test intact.
+
+## Object-scoped PR fuzz targets
+
+The proof-primary PR workflow can narrow the existing language-wide fuzz matrix to targets reached by changed Go objects or Rust fuzz-target API
+roots. It reuses the already-built typeddeps/SCIP graphs and the planner's qualification result; it does not build a second dependency graph.
+Direct fuzz-target and seed changes select that target; language build/lock/config changes widen back to every target in that language, and shared
+corpus changes retain every target in both languages. Local Rust modules and unknown macro forms make their target opaque. An opaque target stays
+selected. A missing, stale, unqualified, incomplete, or ambiguous map falls back to the full language matrix emitted by `fuzz_matrix.py`.
+The refinement only removes entries already present in that coarse matrix, so it cannot add a language that the existing policy did not select.
+
+This changes only PR target selection. Full/manual runs keep the full matrix, light main pushes keep no fuzz jobs, and the standalone/full P1
+workflow is unchanged. The mapping is tied to the exact tested commit and is included in the proof-plan artifact for review.
+
+## Raw dependency graph cache
+
+The proof-plan run stores the raw Go and Rust extractor graphs beside the per-test Merkle evidence in the seven-day `proof-plan-data` artifact.
+Its manifest binds both byte digests, node counts, exact commit SHA, extractor identities and toolchain identity. It is an exact-input cache;
+an expired, missing, modified, or identity-mismatched artifact is a cache miss and cannot authorize test reuse.
+
+Baseline selection is explicit: a pull request requests the exact target-branch HEAD (`base.sha`); the nightly graph job requests the commit
+measured by the previous nightly FULL; a fresh/manual FULL has no baseline; branch-local previous-commit reuse is represented but disabled.
+A matching cached graph produces a descriptive node delta and is retained with the current graph. The delta is not itself a test-skip decision.
+Current mutation and fuzz scopes still require the current exact-commit qualified graph and keep their conservative full-package/language fallback.
+
+The planner reuses its already-built Go graph when deriving mutation and fuzz maps, instead of invoking the Go extractor a second time. This
+removes duplicate extraction within a run; cache-size measurements record raw and deterministic gzip-estimate bytes in the manifest.
+
+## Scope and limits
+
+- The planner's test reuse decisions do not select coverage, parity, lint or engine-harness work. Diff mutation and PR fuzz-target selection have
+  their own conservative object-scoped paths described above; full runs keep the full fuzz matrix and full mutation census. Nightly measures legacy
+  P1 first, then proof-primary P1 on the same SHA. End-to-end savings and false-reuse behavior must continue to be measured from hosted runs.
 - Data edges: each test is run alone under `strace` (`trace.py`, ported from the lab) and the evidence keeps the files it read; the next run
   compares the content, in the new tree, of exactly those files (and the listing of the directories it listed). A test with an unresolved read,
   or whose traced run failed, is never reused. Reads are measured for the tests that are not REUSE_ELIGIBLE and carried on for those that are
@@ -69,19 +113,20 @@ file (`id<TAB>shard<TAB>shards<TAB>verdict`), so any edit of the file renames ev
 carry-over needs the stable mutant id of `docs/C-STABLE-MUTANT-ID-PLAN.md` (or a listing that records file and line per id) first; `go-mutesting`
 is also not available in the local setup, so it was not tried. It is not a saving until a later real run confirms the carried verdicts.
 
-## p1-proof: a pipeline next to p1 (step 1 of the build)
+## p1-proof: the proof-primary pull-request pipeline
 
 `.github/workflows/p1-proof.yml` is **generated** from `p1.yml` by `gen_p1_proof.py` (`--check` in the self-test of `proof-plan.yml`; do not edit it
-by hand). p1 stays as it is and stays the required check. Step 1 changes only what two pipelines side by side need: the workflow name, a display
-name `proof / <job>` for every job (the checks of a workflow are named by the job alone and the ruleset of `main` requires those names), no
-`workflow_call`, and `inherit` asking about p1-proof.yml. The job graph (ids, `needs`, `if`) is p1's, and the test says so. The planner does not decide
-anything in it yet: it runs exactly what p1 runs, which is the baseline the next steps are compared with.
+by hand). It is the only P1 workflow triggered by pull requests. The full `p1.yml` remains the legacy reference path. Nightly runs legacy `p1.yml` and
+corpus first, waits for both to finish, then calls the proof-primary pipeline on the same event SHA. Its comparison job checks corresponding job conclusions
+and reports summed runner seconds for both workflows. The generated workflow has `proof / <job>` check names and supports `workflow_call` with explicit
+graph-baseline and comparison inputs. The job graph is derived from p1 and the tests check the allowed planner wiring. No branch protection or required-check
+setting is changed here.
 
 Step 4: the `rust` and `go` jobs of p1-proof wait for `proof-plan`, fetch its plan and run their test step through `select_tests.py run`: the command of p1 minus
-the REUSE_ELIGIBLE tests, but only when the plan is authorized (evidence and planner from main). On a pull request that is never so, and with no plan
-at all (the planner failed) the command is p1's. Run locally with an authorized plan: Rust 233 skipped, the 20 others passed, doctests included; Go 266 skipped, rest passed.
-Step 5: `proof-compare` waits for every other job and for the p1 run of the same commit, compares the conclusions job by job and the planner's FALSE_REUSE, and
-fails on a divergence; when the comparison cannot be made it says NOT COMPARED (not a pass, not a failure).
+the REUSE_ELIGIBLE tests, but only when the plan is authorized (evidence and planner from main). RERUN_REQUIRED, UNVERIFIABLE, NO_EVIDENCE, an unauthorized plan,
+or a planner failure all run the test. On a pull request, the trusted planner comes from the base branch and only main-authorized evidence may authorize reuse.
+Step 5: `proof-compare` is skipped for pull requests because there is no parallel full-p1 run. It remains active for manual dual runs and compares their conclusions
+and the planner's FALSE_REUSE; an unavailable comparison is not reported as a pass.
 
 Step 6: mutation. `proof-mutplan` predicts on every run (report) which Rust mutant verdicts of the last nightly FULL may stand; on main it writes them out as
 carried verdicts, and `quality-mutation-rust` leaves them out of its run (`-E`) and puts their outcomes into its report with the totals recounted, so the
@@ -97,24 +142,20 @@ of the tests that ran, sets the decisions against those observations and writes 
 still does in its own workflow, `proof-plan.yml` on its own triggers, which stays the measuring harness). A test the plan skipped is CARRIED: its earlier verdict
 and the commit it was obtained on stay in the evidence. The old key-only mutation prediction step of that workflow is gone; `proof-mutplan` replaces it.
 
-The job runs the `select_tests.py` of the tree under test: that is acceptable while p1-proof is not a required check, and after the merge it is main's own code.
+The job uses the `select_tests.py` from the trusted base branch on PRs. Any test without an authorized reuse decision runs, and any unrecognized planner state fails closed to running the test.
 
-## Two threads, in parallel
+## Reference and proof runs
 
-p1 (the required check) and p1-proof run side by side on the same commit:
-- **pull request and push**: one event starts both workflows; `proof-compare` of p1-proof waits for the p1 run of the same head commit and sets the two against
-  each other job by job (and the planner's FALSE_REUSE). Nothing to do.
-- **by hand (a FULL)**: `dual.yml` (`workflow_dispatch`) starts `p1.yml` and `p1-proof.yml` together on one ref, each a FULL, and prints both run ids and commits (a
-  warning if they differ). They are two runs, not one: p1 and p1-proof share artifact names (`rust-mutants-N`, `go-ledger-N`, ...), which cannot live in one run.
-  The sum of job seconds of the two is comparable; the wall time of either is not, because they share the runners. It can only be started once `dual.yml` is on main.
-- The nightly still runs p1 alone, as the independent reference.
+The P1 execution on a pull request is `p1-proof.yml` only. `dual.yml` (`workflow_dispatch`) can still start `p1.yml` and `p1-proof.yml` together for a
+same-ref comparison; in that manual case `proof-compare` is active. Nightly explicitly serializes the legacy full P1 plus corpus before proof-primary,
+and the caller compares matched job conclusions and summed runner time. Both pipelines inherit the same immutable workflow-event SHA. The graph baseline for
+the proof-primary nightly is still the exact commit of the preceding nightly FULL, not the current run's legacy reference result.
 
-## An inherited tree costs nothing
+## Main/reference behavior
 
-When a push to main is the very tree a pull request already checked, p1's `inherit` skips its checks (15 seconds in all). p1-proof's `proof-plan`, `proof-finish` and
-`proof-mutplan` do the same (before, they ran for 3 minutes, on that one run measured: 77 s, 59 s and 136 s, with nothing to decide or compare). `proof-compare`
-still runs and compares the jobs, without asking for the planner's comparison (`--no-planner`). The evidence of a push to main is made by the planner's own workflow
-(`proof-plan.yml`, phase `all`), which this does not touch.
+On a main push, the full `p1.yml` and standalone planner can run as before. Nightly's sequential comparison is a separate measurement: its runner-seconds
+include planner-only jobs, while per-job rows compare shared P1 conclusions. This first mode records operational results; runner-cache warmup means it is not
+by itself a controlled benchmark.
 
 ## Hardening after review (what was checked, what was changed, what stays by design)
 
@@ -173,6 +214,7 @@ identities it was made for), not the store of record; the signed `ci-evidence` p
 | `plan.py` | evidence of the tree, qualification, previous evidence, the decisions (`plan.json`) |
 | `record.py` | `observe-go`, `observe-rust` (the commands of `p1`), `finish`: comparison, report, `evidence.json` |
 | `find_prev.py` | the nearest ancestor's artifact |
+| `graph_cache.py`, `test_graph_cache.py` | baseline selection, raw graph digest/provenance checks, and descriptive graph deltas |
 | `evidence.py` | the kernel: a pure function `evaluate_reuse(previous, current, assurance)` |
 | `build_evidence.py`, `merkle.py` | evidence of one test from an extractor graph; Merkle keys |
 | `qualify.py`, `qualify_rust.py`, `rust_graph.py`, `repro_rust_dispatch.py`, `testdata/` | probes that qualify an extractor build |
@@ -183,4 +225,5 @@ identities it was made for), not the store of record; the signed `ci-evidence` p
 | `mutcarry.py`, `gen_mutation.py`, `test_mutcarry.py` | carried mutation verdicts into a shard's report; the p1-proof wiring of `quality-mutation-rust` |
 | `test_record_carry.py` | a test the plan skipped is carried, not observed |
 | `mutplan.py` | mutation carry-over prediction (report only) |
+| `fuzz_scope.py`, `test_fuzz_scope.py` | exact-commit object-to-fuzz-target mapping and fail-closed coarse-matrix selection |
 | `test_plan.py`, `test_mutplan.py` | self-test of the pure parts |

@@ -202,6 +202,12 @@ class PreferMain(unittest.TestCase):
         self.assertEqual(order, [2, 1, 3])   # main newest first, then the branch
         self.assertEqual(find_prev.pick(find_prev.prefer_main(runs), lambda s: True)["databaseId"], 2)
 
+    def test_failed_run_is_available_only_for_explicit_non_test_cache_lookup(self):
+        runs = [self.run_(1, "a", "push", "2026-12-31T00:00:00Z")]
+        runs[0]["conclusion"] = "failure"
+        self.assertIsNone(find_prev.pick(runs, lambda _s: True))
+        self.assertEqual(find_prev.pick(runs, lambda _s: True, allow_failed=True)["databaseId"], 1)
+
     def test_without_main_evidence_the_branch_run_is_the_fallback(self):
         runs = [self.run_(5, "feat", "pull_request", "2026-11-02T12"), self.run_(4, "feat", "push", "2026-11-02T08")]
         self.assertEqual([r["databaseId"] for r in find_prev.prefer_main(runs)], [5, 4])
@@ -223,6 +229,18 @@ class Locate(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:  # at the root already
             open(os.path.join(d, "evidence.json"), "w").write("{}")
             self.assertTrue(find_prev.locate(d))
+
+    def test_graph_cache_bundle_members_are_flattened_together(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            nested = os.path.join(d, "artifact")
+            os.makedirs(nested)
+            for name in ("graph-cache.json", "go-graph.json", "rust-graph.json"):
+                with open(os.path.join(nested, name), "w") as fh:
+                    fh.write(name)
+            self.assertTrue(find_prev.locate(d, "graph-cache.json"))
+            for name in ("graph-cache.json", "go-graph.json", "rust-graph.json"):
+                self.assertTrue(os.path.isfile(os.path.join(d, name)), name)
 
 
 if __name__ == "__main__":

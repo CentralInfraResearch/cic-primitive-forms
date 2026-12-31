@@ -27,6 +27,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_evidence as be  # noqa: E402
 import evidence as ev  # noqa: E402
+import graph_cache as gc  # noqa: E402
 import merkle  # noqa: E402
 import qualify as qgo  # noqa: E402
 import qualify_rust as qrs  # noqa: E402
@@ -164,7 +165,7 @@ def with_data(e, key, prev_tests, data, state):
     return dict(e, data_dependencies_digest=data, opaque_reads=[])
 
 
-def current_evidence(root, a, idents, prev_tests=None):
+def current_evidence(root, a, idents, prev_tests=None, go_graph_out=None, rust_graph_out=None):
     """{test key: evidence without verdict} for every Go and Rust test of the tree, and the errors of the extractors."""
     prev_tests = prev_tests or {}
     state = TreeState(root)
@@ -175,7 +176,11 @@ def current_evidence(root, a, idents, prev_tests=None):
     if r.returncode:
         errors["go"] = r.stderr[-400:]
     else:
-        for k, e in summaries(json.loads(r.stdout), *idents["go"], lambda i: "go:" + i.rsplit("/", 1)[-1].rsplit(".", 1)[-1]).items():
+        go_graph = gc.canonical_graph(json.loads(r.stdout))
+        if go_graph_out:
+            with open(go_graph_out, "w", encoding="utf-8") as fh:
+                json.dump(go_graph, fh, sort_keys=True)
+        for k, e in summaries(go_graph, *idents["go"], lambda i: "go:" + i.rsplit("/", 1)[-1].rsplit(".", 1)[-1]).items():
             res[k] = with_data(dict(e, environment_digest=env["go"]), k, prev_tests, data, state)
     try:
         # rust-analyzer indexes a crate that has been built (build script outputs, proc-macro expansions) differently from one that has
@@ -184,7 +189,10 @@ def current_evidence(root, a, idents, prev_tests=None):
         b = run(["rustup", "run", a.rust_toolchain, "cargo", "test", "--locked", "--no-run"], cwd=os.path.join(root, "rust"))
         if b.returncode:
             raise subprocess.CalledProcessError(b.returncode, "cargo test --no-run", stderr=b.stderr)
-        g = rg.graph(os.path.join(root, "rust"), a.scipdeps, a.rust_toolchain)
+        g = gc.canonical_graph(rg.graph(os.path.join(root, "rust"), a.scipdeps, a.rust_toolchain))
+        if rust_graph_out:
+            with open(rust_graph_out, "w", encoding="utf-8") as fh:
+                json.dump(g, fh, sort_keys=True)
         for k, e in summaries(g, *idents["rust"], lambda i: "rust:" + runner_key(i)).items():
             res[k] = with_data(dict(e, environment_digest=env["rust"]), k, prev_tests, data, state)
     except subprocess.CalledProcessError as e:
@@ -311,7 +319,9 @@ def main():
     idents = {"go": (go_id, go_prov), "rust": (rs_id, rs_prov)}
     t1 = time.time()
     prev, prev_commit = load_prev(a.prev)
-    cur, errors = current_evidence(root, a, idents, prev)
+    cur, errors = current_evidence(root, a, idents, prev,
+                                   os.path.join(a.out, "go-graph.json"),
+                                   os.path.join(a.out, "rust-graph.json"))
     t2 = time.time()
     # the Assurance of these builds is MEASURED here (the probes of qualify.py / qualify_rust.py), never declared
     qualified, _q_s, q_hit = qualify_cached(a, idents, tc, a.qual_cache)
@@ -321,6 +331,8 @@ def main():
     json.dump({"schema": SCHEMA, "commit": a.sha, "tests": cur}, open(os.path.join(a.out, "current.json"), "w"))
     source = load_source(a.prev) if a.prev else {"trust": "none"}
     json.dump({"schema": "cic-proof-plan/plan/v1", "commit": a.sha, "previous_commit": prev_commit, "previous_source": source,
+               "extractors": {"go": go_id, "rust": rs_id}, "toolchain": tc,
+               "graph_builder": gc.builder_identity(os.path.dirname(os.path.abspath(__file__))),
                "tooling_trust": a.tooling_trust, "extractor_errors": errors,
                "qualified": {k: sorted(v) for k, v in assurance.extractors.items()}, "decisions": decisions},
               open(os.path.join(a.out, "plan.json"), "w"), indent=1)

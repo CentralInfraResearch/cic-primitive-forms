@@ -290,6 +290,42 @@ func (b *builder) add(pkg *packages.Package, file *ast.File, id, kind string, at
 			return true
 		})
 		ast.Inspect(w, func(nd ast.Node) bool {
+			// A function-valued variable or field can hold a target that cannot be
+			// recovered from ordinary identifier edges (including closures and
+			// values assigned through control flow). Keep the node fail-closed for
+			// mutation test selection instead of claiming a complete call graph.
+			if call, ok := nd.(*ast.CallExpr); ok {
+				markDynamic := func(reason string) {
+					n.Opaque = appendOnce(n.Opaque, reason)
+					n.Constructs = appendOnce(n.Constructs, "go.dynamic_call")
+				}
+				isFunctionValue := func(obj types.Object) bool {
+					if _, variable := obj.(*types.Var); !variable || obj.Type() == nil {
+						return false
+					}
+					_, signature := obj.Type().Underlying().(*types.Signature)
+					return signature
+				}
+				switch fun := call.Fun.(type) {
+				case *ast.Ident:
+					if isFunctionValue(pkg.TypesInfo.Uses[fun]) {
+						markDynamic("calls a function-valued variable")
+					}
+				case *ast.SelectorExpr:
+					selection := pkg.TypesInfo.Selections[fun]
+					obj := pkg.TypesInfo.Uses[fun.Sel] // also covers package-qualified variables (no Selection)
+					if selection != nil {
+						obj = selection.Obj()
+					}
+					if isFunctionValue(obj) {
+						markDynamic("calls a function-valued selector")
+					}
+				default:
+					// Parenthesized/dynamic call expressions and direct closures are
+					// uncommon and not safely attributable to a declaration here.
+					markDynamic("calls a non-declaration function value")
+				}
+			}
 			ident, ok := nd.(*ast.Ident)
 			if !ok {
 				return true
@@ -348,6 +384,7 @@ func (b *builder) add(pkg *packages.Package, file *ast.File, id, kind string, at
 
 // finish is called once all of a declaration's walks are done.
 func finish(n *Node, unresolved []string) {
+	sort.Strings(n.Constructs)
 	for _, u := range unresolved {
 		n.Analysis.Unresolved = appendOnce(n.Analysis.Unresolved, u)
 	}

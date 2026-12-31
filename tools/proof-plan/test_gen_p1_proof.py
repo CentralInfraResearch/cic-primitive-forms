@@ -13,6 +13,7 @@ import gen_p1_proof as g  # noqa: E402
 
 P1 = yaml.safe_load(open(g.SRC))
 PROOF = yaml.safe_load(open(g.DST))
+PLANNER = yaml.safe_load(open(os.path.join(os.path.dirname(g.DST), "proof-plan.yml")))
 
 
 class Generated(unittest.TestCase):
@@ -20,12 +21,20 @@ class Generated(unittest.TestCase):
         self.assertEqual(g.main(["--check"]), 0)
 
     def test_same_job_graph(self):
-        self.assertEqual(list(P1["jobs"]) + ["proof-plan", "proof-finish", "proof-mutplan", "proof-compare"], list(PROOF["jobs"]))
+        self.assertEqual(list(P1["jobs"]) + ["proof-plan", "proof-finish", "proof-mutplan", "fuzz-plan", "proof-compare"], list(PROOF["jobs"]))
         for k, j in P1["jobs"].items():
             p = PROOF["jobs"][k]
             for field in ("needs", "if", "strategy", "runs-on", "steps", "outputs", "timeout-minutes"):
                 if k in ("rust", "go") and field in ("needs", "steps"):
                     continue   # wired to the planner: see the tests below
+                if k == "fuzz-target" and field in ("needs", "if", "strategy"):
+                    continue   # uses the proof-primary object-to-fuzz target matrix
+                if k == "fuzz" and field in ("needs", "steps"):
+                    continue   # aggregates the refined target matrix
+                if k == "diff-mutation-go" and field in ("needs", "if", "steps"):
+                    continue   # consumes the planner's optional object-to-test map
+                if k == "diff-mutation-rust" and field in ("needs", "steps"):
+                    continue   # consumes the planner's optional Rust object-to-test map
                 if k == "quality-mutation-rust" and field in ("needs", "if", "steps"):
                     continue   # wired to the carry-over: see the tests below
                 self.assertEqual(j.get(field), p.get(field), (k, field))
@@ -34,6 +43,21 @@ class Generated(unittest.TestCase):
         j = PROOF["jobs"]["proof-plan"]
         self.assertEqual(j["uses"], "./.github/workflows/proof-plan.yml")
         self.assertEqual(j["needs"], "inherit")
+        self.assertEqual(j["with"]["graph_baseline_kind"],
+                         "${{ github.event_name == 'pull_request' && 'pr-target' || inputs.graph_baseline_kind || 'full' }}")
+        self.assertIn("graph_baseline_sha", j["with"])
+
+    def test_graph_cache_is_exact_and_retained_separately_for_seven_days(self):
+        steps = PLANNER["jobs"]["plan"]["steps"]
+        uploads = [s["with"] for s in steps if s.get("uses", "").startswith("actions/upload-artifact@")]
+        graph = next(a for a in uploads if a.get("name") == "proof-graph-cache")
+        evidence = next(a for a in uploads if a.get("name") == "proof-evidence")
+        self.assertEqual(graph["retention-days"], 7)
+        self.assertEqual(evidence["retention-days"], 90)
+        self.assertNotEqual(graph["path"], evidence["path"])
+        self.assertIn("--sha \"$SHA\"", next(s["run"] for s in steps if "Resolve and fetch exact raw-graph baseline" in s.get("name", "")))
+        cache_step = next(s["run"] for s in steps if s.get("name") == "Assemble seven-day raw graph cache artifact")
+        self.assertIn("go-graph.json rust-graph.json graph-cache.json", cache_step)
 
     def test_rust_and_go_wait_for_the_planner_and_change_only_their_test_step(self):
         for k, cmd in (("rust", 'select_tests.py" run rust'), ("go", 'select_tests.py" run go')):
@@ -52,8 +76,44 @@ class Generated(unittest.TestCase):
         for k, j in PROOF["jobs"].items():
             needs = j.get("needs", [])
             needs = [needs] if isinstance(needs, str) else needs
-            self.assertEqual("proof-plan" in needs, k in ("rust", "go", "proof-finish", "proof-compare"), k)
+            self.assertEqual("proof-plan" in needs, k in ("rust", "go", "diff-mutation-go", "diff-mutation-rust", "proof-finish", "proof-compare", "fuzz-plan"), k)
             self.assertEqual("proof-mutplan" in needs, k in ("quality-mutation-rust", "proof-compare"), k)
+
+    def test_go_diff_mutation_uses_exact_commit_scope_when_available(self):
+        job = PROOF["jobs"]["diff-mutation-go"]
+        self.assertIn("proof-plan", job["needs"])
+        self.assertIn("!cancelled()", job["if"])
+        self.assertTrue(any("proof-plan-data" == s.get("with", {}).get("name") and s.get("continue-on-error") for s in job["steps"]))
+        run = next(s["run"] for s in job["steps"] if "CIC_MUTATION_SCOPE_FILE" in str(s.get("run", "")))
+        self.assertIn("CIC_MUTATION_SCOPE_SHA", run)
+
+    def test_rust_diff_mutation_uses_exact_scope_and_preserves_full_suite_fallback(self):
+        job = PROOF["jobs"]["diff-mutation-rust"]
+        self.assertIn("proof-plan", job["needs"])
+        self.assertTrue(any("proof-plan-data" == s.get("with", {}).get("name") and s.get("continue-on-error") for s in job["steps"]))
+        run = next(s["run"] for s in job["steps"] if "rust_mutation_groups.py run" in str(s.get("run", "")))
+        for expected in ("rust-mutation-scope.json", "--names", "--patch", "--commit"):
+            self.assertIn(expected, run)
+
+    def test_fuzz_pr_matrix_is_refined_by_exact_proof_map_with_coarse_fallback(self):
+        plan = PROOF["jobs"]["fuzz-plan"]
+        self.assertEqual(plan["needs"], ["scope", "proof-plan"])
+        self.assertIn("always()", plan["if"])
+        self.assertIn("matrix", plan["outputs"])
+        downloads = [s for s in plan["steps"] if "download-artifact" in str(s.get("uses"))]
+        self.assertEqual([x["with"]["name"] for x in downloads], ["diff-scope", "proof-plan-data"])
+        select = next(s["run"] for s in plan["steps"] if s.get("id") == "select")
+        self.assertIn("fuzz-target-scope.json", select)
+        self.assertIn('git archive "$BASE_SHA" tools/proof-plan/fuzz_scope.py', select)
+        self.assertIn('SELECT_TOOL="$RUNNER_TEMP/trusted-fuzz/tools/proof-plan/fuzz_scope.py"', select)
+        self.assertIn("COARSE", next(s["env"] for s in plan["steps"] if s.get("id") == "select"))
+        self.assertIn("retaining the full existing language matrix", select)
+        target = PROOF["jobs"]["fuzz-target"]
+        self.assertIn("fuzz-plan", target["needs"])
+        self.assertIn("needs.fuzz-plan.outputs.matrix", target["strategy"]["matrix"]["target"])
+        aggregator = PROOF["jobs"]["fuzz"]
+        self.assertIn("fuzz-plan", aggregator["needs"])
+        self.assertEqual(aggregator["steps"][0]["env"]["MATRIX"], "${{ needs.fuzz-plan.outputs.matrix }}")
 
     def test_the_compare_job_waits_for_every_other_job_and_nothing_waits_for_it(self):
         c = PROOF["jobs"]["proof-compare"]
@@ -184,8 +244,20 @@ class Generated(unittest.TestCase):
 
     def test_triggers(self):
         on = PROOF[True] if True in PROOF else PROOF["on"]  # PyYAML reads the key `on` as True
-        self.assertNotIn("workflow_call", on)
-        self.assertEqual(set(on), {"workflow_dispatch", "push", "pull_request"})
+        self.assertEqual(set(on), {"workflow_dispatch", "pull_request", "workflow_call"})
+        self.assertEqual(on["workflow_call"]["inputs"]["compare_reference"]["default"], False)
+        self.assertEqual(on["workflow_dispatch"]["inputs"]["compare_reference"]["default"], True)
+
+        p1_on = P1[True] if True in P1 else P1["on"]
+        self.assertEqual(set(p1_on), {"workflow_dispatch", "workflow_call", "push"})
+
+        planner = yaml.safe_load(open(os.path.join(os.path.dirname(g.DST), "proof-plan.yml")))
+        planner_on = planner[True] if True in planner else planner["on"]
+        self.assertEqual(set(planner_on), {"workflow_dispatch", "workflow_call", "push"})
+
+    def test_pull_request_has_no_parallel_baseline_or_standalone_planner(self):
+        compare = PROOF["jobs"]["proof-compare"]
+        self.assertIn("github.event_name != 'pull_request'", compare["if"])
 
     def test_inherit_asks_about_itself(self):
         w = PROOF["jobs"]["inherit"]["with"]

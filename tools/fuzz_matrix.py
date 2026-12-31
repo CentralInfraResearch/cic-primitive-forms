@@ -5,8 +5,8 @@
     fuzz_matrix.py --mode full|diff|light [--rust-ranges N] [--go-ranges N] [--changed FILE ...] [--github-output FILE]
 
 * full: every target; light: none (a push to main runs the cheap checks only); diff: the targets of a language whose product code the
-  diff changes (the ranges of tools/diff_gate.py), whose fuzz targets or seed inputs the diff touches, or when the shared corpus or testdata
-  change; nothing else. The unit is one target, one job, so the targets run side by side and a failure names its target.
+  diff changes (the ranges of tools/diff_gate.py), whose fuzz targets or seed inputs the diff touches, whose build/lock configuration changes,
+  or when the shared corpus or testdata change; nothing else. The unit is one target, one job, so the targets run side by side and a failure names its target.
 * A language that is not run is reported `not run`, never as passed (the report goes to stdout and the job summary).
 The tables below are checked against the code by tools/test_fuzz_matrix.py: a target that is added to the code and not to the table fails it.
 """
@@ -19,6 +19,8 @@ GO_TARGETS = ("Parse", "Validate", "Access", "ExpandCollapse", "ApplyDefaults", 
 RUST_TARGETS = ("parse", "validate", "access", "expand", "defaults", "normalize", "resolve", "source_span", "edit_scalar", "diff", "patch", "read_diff", "canonical", "materialize", "receipt")
 GO_OWN = re.compile(r"^go/((receipt_)?fuzz_test\.go$|testdata/fuzz/)")
 RUST_OWN = re.compile(r"^rust/fuzz/")
+GO_BUILD = re.compile(r"^go/(go\.mod|go\.sum|go\.work|go\.work\.sum)$")
+RUST_BUILD = re.compile(r"^(rust/(Cargo\.toml|Cargo\.lock)|rust/fuzz/(Cargo\.toml|Cargo\.lock)|\.cargo/config\.toml|rust/\.cargo/config\.toml)$")
 SHARED = re.compile(r"^(corpus|testdata)/")
 
 
@@ -33,8 +35,8 @@ def matrix(mode, rust_ranges=0, go_ranges=0, changed=()):
     if mode == "light":
         return [], ["go: not run (a push to main runs the cheap checks only)", "rust: not run (a push to main runs the cheap checks only)"]
     shared = any(SHARED.match(c) for c in changed)
-    run_go = mode == "full" or go_ranges > 0 or shared or any(GO_OWN.match(c) for c in changed)
-    run_rust = mode == "full" or rust_ranges > 0 or shared or any(RUST_OWN.match(c) for c in changed)
+    run_go = mode == "full" or go_ranges > 0 or shared or any(GO_OWN.match(c) or GO_BUILD.match(c) for c in changed)
+    run_rust = mode == "full" or rust_ranges > 0 or shared or any(RUST_OWN.match(c) or RUST_BUILD.match(c) for c in changed)
     out, report = [], []
     if run_go:
         out += [{"lang": "go", "name": n} for n in GO_TARGETS]

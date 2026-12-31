@@ -36,12 +36,41 @@ case $? in
 esac
 [ "${CIC_MUTATION_LIST_ONLY:-}" = 1 ] && exit 0
 
+# Narrow only when the exact-commit map is present and the changed object has
+# a verified dependency path to tests. Any missing/invalid mapping runs all
+# tests in the package, preserving the old conservative behavior.
+test_args=()
+if [ -n "${CIC_MUTATION_SCOPE_FILE:-}" ] && [ -f "$CIC_MUTATION_SCOPE_FILE" ]; then
+	go_root="$CIC_REPO_ROOT/go"
+	go_file=$(realpath --relative-to="$go_root" "$MUTATE_ORIGINAL") || go_file=
+	package_dir=$(dirname "$go_file")
+	selection=$(python3 "$HERE/proof-plan/mutation_scope.py" select --map "$CIC_MUTATION_SCOPE_FILE" \
+		--package-dir "$package_dir" --file "$go_file" --original "$MUTATE_ORIGINAL" --changed "$MUTATE_CHANGED" \
+		--commit "${CIC_MUTATION_SCOPE_SHA:-}" 2>/dev/null) || selection=
+	mode=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("mode", "full"))' <<<"$selection" 2>/dev/null) || mode=full
+	if [ "$mode" = selected ]; then
+		run_re=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["regex"])' <<<"$selection") || run_re=
+		if [ -n "$run_re" ]; then
+			test_args=(-run "$run_re")
+			printf 'mutation test scope: selected %s (%s)\n' "$run_re" "$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("reason", ""))' <<<"$selection")"
+		else
+			echo 'mutation test scope: full package (empty selection)'
+		fi
+	else
+		reason=$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("reason", "scope unavailable"))' <<<"$selection" 2>/dev/null) || reason='scope unavailable'
+		echo "mutation test scope: full package ($reason)"
+	fi
+else
+	echo 'mutation test scope: full package (no trusted exact-commit map)'
+fi
+
 diff_out=$(diff -u "$MUTATE_ORIGINAL" "$MUTATE_CHANGED")
 mv "$MUTATE_ORIGINAL" "$MUTATE_ORIGINAL.tmp"
 trap 'mv "$MUTATE_ORIGINAL.tmp" "$MUTATE_ORIGINAL"' EXIT
 cp "$MUTATE_CHANGED" "$MUTATE_ORIGINAL"
 . "$HERE/mutation_go_test.sh"
-case $(go_test_verdict "$MUTATE_PACKAGE" ${CIC_MUTATION_TEST_RUN:+-run "$CIC_MUTATION_TEST_RUN"} -timeout "${MUTATE_TIMEOUT:-10}s") in
+if [ -n "${CIC_MUTATION_TEST_RUN:-}" ]; then test_args=(-run "$CIC_MUTATION_TEST_RUN"); fi
+case $(go_test_verdict "$MUTATE_PACKAGE" "${test_args[@]}" -timeout "${MUTATE_TIMEOUT:-10}s") in
 survived) ledger survived; echo "$diff_out"; exit 1 ;;
 killed) ledger killed; exit 0 ;;
 uncompilable) ledger uncompilable; exit 2 ;;
