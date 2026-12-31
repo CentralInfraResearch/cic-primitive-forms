@@ -234,12 +234,23 @@ def wire_fuzz_scope(text):
     a, b = job_block(text, "fuzz-target")
     block = text[a:b]
     block = once(block, "    needs: scope\n", "    needs: [scope, fuzz-plan]\n")
-    # GitHub Actions expects the dynamic matrix expression to yield the
-    # complete matrix object (for example {"include":[...]}), not an
-    # expression nested under matrix.include.
-    block = once(block, "    if: ${{ needs.scope.outputs.mode != 'light' && needs.scope.outputs.fuzz_matrix != '[]' }}\n", "")
+    # Keep a static, validated job matrix. GitHub currently accepts the
+    # planner's output as an `if` input but silently skips a matrix whose
+    # shape is supplied from that output; every static entry is gated against
+    # the planner's exact selected-key set instead.
+    import importlib.util
+    fuzz_path = os.path.join(ROOT, "tools", "fuzz_matrix.py")
+    spec = importlib.util.spec_from_file_location("cic_fuzz_matrix", fuzz_path)
+    fuzz = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fuzz)
+    entries = [{"lang": lang, "name": name}
+               for lang, names in (("go", fuzz.GO_TARGETS), ("rust", fuzz.RUST_TARGETS))
+               for name in names]
+    include = "\n".join("          - lang: %s\n            name: %s" % (x["lang"], x["name"]) for x in entries)
+    block = once(block, "    if: ${{ needs.scope.outputs.mode != 'light' && needs.scope.outputs.fuzz_matrix != '[]' }}\n",
+                 "    if: ${{ needs.scope.outputs.mode != 'light' && contains(needs.fuzz-plan.outputs.selected, format('|{0}:{1}|', matrix.lang, matrix.name)) }}\n")
     block = once(block, "      matrix:\n        target: ${{ fromJSON(needs.scope.outputs.fuzz_matrix) }}\n",
-                 "      matrix: ${{ fromJSON(needs.fuzz-plan.outputs.matrix) }}\n")
+                 "      matrix:\n        include:\n" + include + "\n")
     block = block.replace("${{ matrix.target.lang }}", "${{ matrix.lang }}")
     block = block.replace("${{ matrix.target.name }}", "${{ matrix.name }}")
     block = block.replace("${{ matrix.target.", "${{ matrix.")
@@ -263,6 +274,7 @@ FUZZ_PLAN_JOB = r"""
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
       matrix_count: ${{ steps.select.outputs.matrix_count }}
+      selected: ${{ steps.select.outputs.selected }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -316,8 +328,10 @@ FUZZ_PLAN_JOB = r"""
           MATRIX=$(cat "$SELECTED")
           MATRIX_OBJECT=$(python3 -c 'import json,sys; print(json.dumps({"include": json.load(open(sys.argv[1]))}, separators=(",", ":")))' "$SELECTED")
           MATRIX_COUNT=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$SELECTED")
+          SELECTED_KEYS=$(python3 -c 'import json,sys; print("|" + "|".join(x["lang"] + ":" + x["name"] for x in json.load(open(sys.argv[1]))) + "|")' "$SELECTED")
           echo "matrix=$MATRIX_OBJECT" >> "$GITHUB_OUTPUT"
           echo "matrix_count=$MATRIX_COUNT" >> "$GITHUB_OUTPUT"
+          echo "selected=$SELECTED_KEYS" >> "$GITHUB_OUTPUT"
           echo "Fuzz target matrix: $MATRIX_OBJECT" | tee -a "$GITHUB_STEP_SUMMARY"
 """
 

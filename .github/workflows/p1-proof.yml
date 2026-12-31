@@ -1274,12 +1274,74 @@ jobs:
   # and says "not run" when no target was needed: a language that did not run is never reported as passed.
   fuzz-target:
     needs: [scope, fuzz-plan]
+    if: ${{ needs.scope.outputs.mode != 'light' && contains(needs.fuzz-plan.outputs.selected, format('|{0}:{1}|', matrix.lang, matrix.name)) }}
     name: "proof / fuzz-target (${{ matrix.lang }} ${{ matrix.name }})"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.fuzz-plan.outputs.matrix) }}
+      matrix:
+        include:
+          - lang: go
+            name: Parse
+          - lang: go
+            name: Validate
+          - lang: go
+            name: Access
+          - lang: go
+            name: ExpandCollapse
+          - lang: go
+            name: ApplyDefaults
+          - lang: go
+            name: Normalize
+          - lang: go
+            name: ResolvePolicy
+          - lang: go
+            name: SourceSpan
+          - lang: go
+            name: EditScalar
+          - lang: go
+            name: Diff
+          - lang: go
+            name: Patch
+          - lang: go
+            name: ReadDiff
+          - lang: go
+            name: Canonical
+          - lang: go
+            name: Materialize
+          - lang: go
+            name: Receipt
+          - lang: rust
+            name: parse
+          - lang: rust
+            name: validate
+          - lang: rust
+            name: access
+          - lang: rust
+            name: expand
+          - lang: rust
+            name: defaults
+          - lang: rust
+            name: normalize
+          - lang: rust
+            name: resolve
+          - lang: rust
+            name: source_span
+          - lang: rust
+            name: edit_scalar
+          - lang: rust
+            name: diff
+          - lang: rust
+            name: patch
+          - lang: rust
+            name: read_diff
+          - lang: rust
+            name: canonical
+          - lang: rust
+            name: materialize
+          - lang: rust
+            name: receipt
     env:
       TARGET: ${{ matrix.name }}
     steps:
@@ -1859,6 +1921,7 @@ jobs:
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
       matrix_count: ${{ steps.select.outputs.matrix_count }}
+      selected: ${{ steps.select.outputs.selected }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1912,8 +1975,10 @@ jobs:
           MATRIX=$(cat "$SELECTED")
           MATRIX_OBJECT=$(python3 -c 'import json,sys; print(json.dumps({"include": json.load(open(sys.argv[1]))}, separators=(",", ":")))' "$SELECTED")
           MATRIX_COUNT=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$SELECTED")
+          SELECTED_KEYS=$(python3 -c 'import json,sys; print("|" + "|".join(x["lang"] + ":" + x["name"] for x in json.load(open(sys.argv[1]))) + "|")' "$SELECTED")
           echo "matrix=$MATRIX_OBJECT" >> "$GITHUB_OUTPUT"
           echo "matrix_count=$MATRIX_COUNT" >> "$GITHUB_OUTPUT"
+          echo "selected=$SELECTED_KEYS" >> "$GITHUB_OUTPUT"
           echo "Fuzz target matrix: $MATRIX_OBJECT" | tee -a "$GITHUB_STEP_SUMMARY"
 
   proof-compare:
