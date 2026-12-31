@@ -1274,136 +1274,75 @@ jobs:
   # and says "not run" when no target was needed: a language that did not run is never reported as passed.
   fuzz-target:
     needs: [scope, fuzz-plan]
-    name: "proof / fuzz-target (${{ matrix.lang }} ${{ matrix.name }})"
+    name: "proof / fuzz-target (${{ matrix.target }})"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - lang: go
-            name: Parse
-          - lang: go
-            name: Validate
-          - lang: go
-            name: Access
-          - lang: go
-            name: ExpandCollapse
-          - lang: go
-            name: ApplyDefaults
-          - lang: go
-            name: Normalize
-          - lang: go
-            name: ResolvePolicy
-          - lang: go
-            name: SourceSpan
-          - lang: go
-            name: EditScalar
-          - lang: go
-            name: Diff
-          - lang: go
-            name: Patch
-          - lang: go
-            name: ReadDiff
-          - lang: go
-            name: Canonical
-          - lang: go
-            name: Materialize
-          - lang: go
-            name: Receipt
-          - lang: rust
-            name: parse
-          - lang: rust
-            name: validate
-          - lang: rust
-            name: access
-          - lang: rust
-            name: expand
-          - lang: rust
-            name: defaults
-          - lang: rust
-            name: normalize
-          - lang: rust
-            name: resolve
-          - lang: rust
-            name: source_span
-          - lang: rust
-            name: edit_scalar
-          - lang: rust
-            name: diff
-          - lang: rust
-            name: patch
-          - lang: rust
-            name: read_diff
-          - lang: rust
-            name: canonical
-          - lang: rust
-            name: materialize
-          - lang: rust
-            name: receipt
+        target: [go_Parse, go_Validate, go_Access, go_ExpandCollapse, go_ApplyDefaults, go_Normalize, go_ResolvePolicy, go_SourceSpan, go_EditScalar, go_Diff, go_Patch, go_ReadDiff, go_Canonical, go_Materialize, go_Receipt, rust_parse, rust_validate, rust_access, rust_expand, rust_defaults, rust_normalize, rust_resolve, rust_source_span, rust_edit_scalar, rust_diff, rust_patch, rust_read_diff, rust_canonical, rust_materialize, rust_receipt]
     env:
-      TARGET: ${{ matrix.name }}
+      TARGET: ${{ matrix.target }}
     steps:
       - id: selected
         env:
-          TARGET_LANG: ${{ matrix.lang }}
-          TARGET_NAME: ${{ matrix.name }}
+          TARGET_NAME: ${{ matrix.target }}
           SELECTED: ${{ needs.fuzz-plan.outputs.selected }}
         run: |
           case "$SELECTED" in
-            *"|$TARGET_LANG:$TARGET_NAME|"*) echo 'run=true' >> "$GITHUB_OUTPUT" ;;
+            *"|$TARGET_NAME|"*) echo 'run=true' >> "$GITHUB_OUTPUT" ;;
             *) echo 'run=false' >> "$GITHUB_OUTPUT" ;;
           esac
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: ${{ steps.selected.outputs.run == 'true' }}
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        if: ${{ steps.selected.outputs.run == 'true' && matrix.lang == 'go' }}
+        if: ${{ steps.selected.outputs.run == 'true' && startsWith(matrix.target, 'go_') }}
         with:
           go-version: "1.27.2"
           cache-dependency-path: go/go.sum   # the module is in go/, not at the root (#94)
       - name: Go, 60 seconds
-        if: ${{ steps.selected.outputs.run == 'true' && matrix.lang == 'go' }}
+        if: ${{ steps.selected.outputs.run == 'true' && startsWith(matrix.target, 'go_') }}
         run: |
           cd go
-          go test -run '^$' -fuzz "^Fuzz${TARGET}\$" -fuzztime 60s ./...
+          go test -run '^$' -fuzz "^Fuzz${TARGET#*_}\$" -fuzztime 60s ./...
       # The fuzz jobs can fail: a committed canary input is a failure when CIC_FUZZ_CANARY is set.
       - name: Seeded proof, the canary turns this Go target red
-        if: ${{ steps.selected.outputs.run == 'true' && matrix.lang == 'go' }}
+        if: ${{ steps.selected.outputs.run == 'true' && startsWith(matrix.target, 'go_') }}
         run: |
           set +e
-          (cd go && CIC_FUZZ_CANARY=1 go test -run "^Fuzz${TARGET}\$" ./...)
+          (cd go && CIC_FUZZ_CANARY=1 go test -run "^Fuzz${TARGET#*_}\$" ./...)
           test $? -ne 0 || { echo "Go canary did not fail for $TARGET"; exit 1; }
       - name: Rust nightly, and the pinned toolchain that builds the cached cargo-fuzz
-        if: ${{ steps.selected.outputs.run == 'true' && matrix.lang == 'rust' }}
+        if: ${{ steps.selected.outputs.run == 'true' && startsWith(matrix.target, 'rust_') }}
         run: |
           rustup toolchain install nightly-2026-10-17 --profile minimal
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
       - name: Tool, cargo-fuzz (pinned)
-        if: ${{ steps.selected.outputs.run == 'true' && matrix.lang == 'rust' }}
+        if: ${{ steps.selected.outputs.run == 'true' && startsWith(matrix.target, 'rust_') }}
         uses: ./.github/actions/cached-tool
         with:
           kind: cargo
           name: cargo-fuzz
           spec: cargo-fuzz@0.13.2
       - name: Environment for the evidence record
-        if: ${{ steps.selected.outputs.run == 'true' && matrix.lang == 'rust' }}
+        if: ${{ steps.selected.outputs.run == 'true' && startsWith(matrix.target, 'rust_') }}
         continue-on-error: true
         run: |
           mkdir -p "$RUNNER_TEMP/env"
           python3 tools/test-evidence/evidence.py env --fields tool:cargo-fuzz,runner --toolchain nightly-2026-10-17 --out "$RUNNER_TEMP/env/env.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ steps.selected.outputs.run == 'true' && matrix.lang == 'rust' }}
+        if: ${{ steps.selected.outputs.run == 'true' && startsWith(matrix.target, 'rust_') }}
         continue-on-error: true
         with:
-          name: env-fuzz-${{ matrix.name }}
+          name: env-fuzz-${{ matrix.target }}
           path: ${{ runner.temp }}/env/env.json
           if-no-files-found: warn
       - name: Rust, 60 seconds
-        if: ${{ steps.selected.outputs.run == 'true' && matrix.lang == 'rust' }}
+        if: ${{ steps.selected.outputs.run == 'true' && startsWith(matrix.target, 'rust_') }}
         working-directory: rust
         run: cargo +nightly-2026-10-17 fuzz run "$TARGET" -- -max_total_time=60
       - name: Seeded proof, the canary turns this Rust target red
-        if: ${{ steps.selected.outputs.run == 'true' && matrix.lang == 'rust' }}
+        if: ${{ steps.selected.outputs.run == 'true' && startsWith(matrix.target, 'rust_') }}
         run: |
           set +e
           (cd rust && CIC_FUZZ_CANARY=1 cargo +nightly-2026-10-17 fuzz run "$TARGET" fuzz/canary/CANARY)
@@ -1985,7 +1924,7 @@ jobs:
           MATRIX=$(cat "$SELECTED")
           MATRIX_OBJECT=$(python3 -c 'import json,sys; print(json.dumps({"include": json.load(open(sys.argv[1]))}, separators=(",", ":")))' "$SELECTED")
           MATRIX_COUNT=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$SELECTED")
-          SELECTED_KEYS=$(python3 -c 'import json,sys; print("|" + "|".join(x["lang"] + ":" + x["name"] for x in json.load(open(sys.argv[1]))) + "|")' "$SELECTED")
+          SELECTED_KEYS=$(python3 -c 'import json,sys; print("|" + "|".join(x["lang"] + "_" + x["name"] for x in json.load(open(sys.argv[1]))) + "|")' "$SELECTED")
           echo "matrix=$MATRIX_OBJECT" >> "$GITHUB_OUTPUT"
           echo "matrix_count=$MATRIX_COUNT" >> "$GITHUB_OUTPUT"
           echo "selected=$SELECTED_KEYS" >> "$GITHUB_OUTPUT"

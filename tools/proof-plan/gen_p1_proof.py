@@ -234,9 +234,9 @@ def wire_fuzz_scope(text):
     a, b = job_block(text, "fuzz-target")
     block = text[a:b]
     block = once(block, "    needs: scope\n", "    needs: [scope, fuzz-plan]\n")
-    # Keep a static, validated job matrix. GitHub does not reliably expand a
-    # matrix supplied by a dependent job output; each static entry's steps
-    # are gated against the planner's exact selected-key set instead.
+    # Use a static one-dimensional matrix. Include-only and dependent-output
+    # matrices were skipped by Actions; one scalar target reliably expands
+    # into one job per target. Each job's steps are planner-gated.
     import importlib.util
     fuzz_path = os.path.join(ROOT, "tools", "fuzz_matrix.py")
     spec = importlib.util.spec_from_file_location("cic_fuzz_matrix", fuzz_path)
@@ -245,19 +245,20 @@ def wire_fuzz_scope(text):
     entries = [{"lang": lang, "name": name}
                for lang, names in (("go", fuzz.GO_TARGETS), ("rust", fuzz.RUST_TARGETS))
                for name in names]
-    include = "\n".join("          - lang: %s\n            name: %s" % (x["lang"], x["name"]) for x in entries)
+    targets = ", ".join("%s_%s" % (x["lang"], x["name"]) for x in entries)
     block = once(block, "    if: ${{ needs.scope.outputs.mode != 'light' && needs.scope.outputs.fuzz_matrix != '[]' }}\n", "")
     block = once(block, "      matrix:\n        target: ${{ fromJSON(needs.scope.outputs.fuzz_matrix) }}\n",
-                 "      matrix:\n        include:\n" + include + "\n")
-    block = block.replace("${{ matrix.target.lang }}", "${{ matrix.lang }}")
-    block = block.replace("${{ matrix.target.name }}", "${{ matrix.name }}")
-    block = block.replace("${{ matrix.target.", "${{ matrix.")
+                 "      matrix:\n        target: [%s]\n" % targets)
+    block = block.replace("${{ matrix.target.lang }}", "${{ matrix.target }}")
+    block = block.replace("${{ matrix.target.name }}", "${{ matrix.target }}")
+    block = block.replace("${{ matrix.target }} ${{ matrix.target }}", "${{ matrix.target }}")
     block = once(block,
                  "    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n",
-                 "    steps:\n      - id: selected\n        env:\n          TARGET_LANG: ${{ matrix.lang }}\n          TARGET_NAME: ${{ matrix.name }}\n          SELECTED: ${{ needs.fuzz-plan.outputs.selected }}\n        run: |\n          case \"$SELECTED\" in\n            *\"|$TARGET_LANG:$TARGET_NAME|\"*) echo 'run=true' >> \"$GITHUB_OUTPUT\" ;;\n            *) echo 'run=false' >> \"$GITHUB_OUTPUT\" ;;\n          esac\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        if: ${{ steps.selected.outputs.run == 'true' }}\n")
+                 "    steps:\n      - id: selected\n        env:\n          TARGET_NAME: ${{ matrix.target }}\n          SELECTED: ${{ needs.fuzz-plan.outputs.selected }}\n        run: |\n          case \"$SELECTED\" in\n            *\"|$TARGET_NAME|\"*) echo 'run=true' >> \"$GITHUB_OUTPUT\" ;;\n            *) echo 'run=false' >> \"$GITHUB_OUTPUT\" ;;\n          esac\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n        if: ${{ steps.selected.outputs.run == 'true' }}\n")
     for language in ("go", "rust"):
-        block = block.replace("if: ${{ matrix.lang == '%s' }}" % language,
-                              "if: ${{ steps.selected.outputs.run == 'true' && matrix.lang == '%s' }}" % language)
+        block = block.replace("if: ${{ matrix.target.lang == '%s' }}" % language,
+                              "if: ${{ steps.selected.outputs.run == 'true' && startsWith(matrix.target, '%s_') }}" % language)
+    block = block.replace("${TARGET}", "${TARGET#*_}")
     text = text[:a] + block + text[b:]
     a, b = job_block(text, "fuzz")
     block = text[a:b]
@@ -334,7 +335,7 @@ FUZZ_PLAN_JOB = r"""
           MATRIX=$(cat "$SELECTED")
           MATRIX_OBJECT=$(python3 -c 'import json,sys; print(json.dumps({"include": json.load(open(sys.argv[1]))}, separators=(",", ":")))' "$SELECTED")
           MATRIX_COUNT=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$SELECTED")
-          SELECTED_KEYS=$(python3 -c 'import json,sys; print("|" + "|".join(x["lang"] + ":" + x["name"] for x in json.load(open(sys.argv[1]))) + "|")' "$SELECTED")
+          SELECTED_KEYS=$(python3 -c 'import json,sys; print("|" + "|".join(x["lang"] + "_" + x["name"] for x in json.load(open(sys.argv[1]))) + "|")' "$SELECTED")
           echo "matrix=$MATRIX_OBJECT" >> "$GITHUB_OUTPUT"
           echo "matrix_count=$MATRIX_COUNT" >> "$GITHUB_OUTPUT"
           echo "selected=$SELECTED_KEYS" >> "$GITHUB_OUTPUT"

@@ -120,19 +120,21 @@ class Generated(unittest.TestCase):
         self.assertIn("retaining the full existing language matrix", select)
         target = PROOF["jobs"]["fuzz-target"]
         self.assertIn("fuzz-plan", target["needs"])
-        self.assertEqual(set(target["strategy"]["matrix"]), {"include"})
-        self.assertEqual(len(target["strategy"]["matrix"]["include"]), 30)
+        self.assertEqual(set(target["strategy"]["matrix"]), {"target"})
+        self.assertEqual(len(target["strategy"]["matrix"]["target"]), 30)
+        self.assertIn("go_Parse", target["strategy"]["matrix"]["target"])
+        self.assertIn("rust_parse", target["strategy"]["matrix"]["target"])
         self.assertNotIn("if", target)
         selector = target["steps"][0]
         self.assertEqual(selector["id"], "selected")
         self.assertIn("needs.fuzz-plan.outputs.selected", selector["env"]["SELECTED"])
-        self.assertIn("TARGET_LANG", selector["run"])
         self.assertIn("TARGET_NAME", selector["run"])
+        self.assertIn('|$TARGET_NAME|', selector["run"])
         self.assertTrue(all("steps.selected.outputs.run" in step.get("if", "")
                             for step in target["steps"][1:]))
-        self.assertIn("matrix.lang", target["name"])
-        self.assertIn("matrix.name", target["name"])
-        self.assertNotIn("matrix.target", str(target))
+        self.assertIn("matrix.target", target["name"])
+        self.assertIn("startsWith(matrix.target, 'go_')", str(target))
+        self.assertIn("startsWith(matrix.target, 'rust_')", str(target))
         aggregator = PROOF["jobs"]["fuzz"]
         self.assertIn("fuzz-plan", aggregator["needs"])
         self.assertEqual(aggregator["steps"][0]["env"]["MATRIX"], "${{ needs.fuzz-plan.outputs.matrix }}")
@@ -317,7 +319,7 @@ class Generated(unittest.TestCase):
             self.assertNotEqual(j["name"], k)
 
     def test_matrix_job_name_is_kept_after_the_prefix(self):
-        self.assertEqual(PROOF["jobs"]["fuzz-target"]["name"], "proof / fuzz-target (${{ matrix.lang }} ${{ matrix.name }})")
+        self.assertEqual(PROOF["jobs"]["fuzz-target"]["name"], "proof / fuzz-target (${{ matrix.target }})")
 
     def test_triggers(self):
         on = PROOF[True] if True in PROOF else PROOF["on"]  # PyYAML reads the key `on` as True
