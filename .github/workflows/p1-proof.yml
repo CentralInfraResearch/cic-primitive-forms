@@ -67,6 +67,7 @@ jobs:
       - run: python3 -W error::ResourceWarning -m unittest tools/test_cached_tool.py
       - run: python3 -W error::ResourceWarning -m unittest tools/test_diff_gate.py
       - run: python3 -W error::ResourceWarning -m unittest tools/test_shard_count.py
+      - run: python3 -W error::ResourceWarning -m unittest tools/parity/test_baseline_bundle.py
       - run: python3 -W error::ResourceWarning -m unittest tools/test_fuzz_matrix.py
       - run: python3 -W error::ResourceWarning -m unittest tools/test_seeded_select.py
       - run: python3 -W error::ResourceWarning -m unittest tools/test_nightly_last_full.py
@@ -1461,6 +1462,63 @@ jobs:
           test "$RESULT" = success || { echo "a shard of the seeded defects did not pass ($RESULT)"; exit 1; }
           echo "seeded defects: every shard passed: $SHARDS"
 
+  # One verified, exact-revision baseline for the edit/diff/patch proof jobs. The proof jobs
+  # consume these immutable inputs and Rust/Go dumps; they only rerun the deliberately mutated side.
+  proof-baselines:
+    name: "proof / proof / differential-baselines"
+    needs: scope
+    if: ${{ needs.scope.outputs.mode != 'light' }}
+    outputs:
+      manifest_sha256: ${{ steps.bundle.outputs.manifest_sha256 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/upstream-pinned
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: "1.27.2"
+          cache-dependency-path: go/go.sum
+      - run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: rust -> target
+      - name: Build and verify the shared differential baselines
+        run: |
+          set -euo pipefail
+          P="$RUNNER_TEMP/proof-baselines"
+          mkdir -p "$P"/{edit,diff,patch}
+          python3 tools/parity/gen_edit.py "$P/edit/in.jsonl" --count 3000
+          (cd rust && PARITY_EDIT_IN="$P/edit/in.jsonl" PARITY_EDIT_OUT="$P/edit/rust.jsonl" cargo +"$RUST_TOOLCHAIN" test --locked --test parity_edit_dump)
+          (cd go && PARITY_EDIT_IN="$P/edit/in.jsonl" PARITY_EDIT_OUT="$P/edit/go.jsonl" go test -count=1 -run '^TestDumpEditOutcomes$' .)
+          python3 tools/parity/compare_edit.py "$P/edit/in.jsonl" "$P/edit/rust.jsonl" "$P/edit/go.jsonl" --show 5
+          python3 tools/parity/selftest_edit.py "$P/edit/in.jsonl" "$P/edit/rust.jsonl" "$P/edit/go.jsonl"
+
+          python3 tools/parity/diff_model.py --selftest
+          python3 tools/parity/gen_diff.py "$P/diff/in.jsonl" --count 3000
+          (cd rust && PARITY_DIFF_IN="$P/diff/in.jsonl" PARITY_DIFF_OUT="$P/diff/rust.jsonl" cargo +"$RUST_TOOLCHAIN" test --locked --test parity_diff_dump)
+          (cd go && PARITY_DIFF_IN="$P/diff/in.jsonl" PARITY_DIFF_OUT="$P/diff/go.jsonl" go test -count=1 -run '^TestDumpDiffOutcomes$' .)
+          python3 tools/parity/compare_diff.py "$P/diff/in.jsonl" "$P/diff/rust.jsonl" "$P/diff/go.jsonl" --show 5
+          python3 tools/parity/selftest_diff.py "$P/diff/in.jsonl" "$P/diff/rust.jsonl" "$P/diff/go.jsonl"
+
+          python3 tools/parity/gen_patch.py "$P/patch/in.jsonl" --count 3000
+          (cd rust && PARITY_PATCH_IN="$P/patch/in.jsonl" PARITY_PATCH_OUT="$P/patch/rust.jsonl" cargo +"$RUST_TOOLCHAIN" test --locked --test parity_patch_dump)
+          (cd go && PARITY_PATCH_IN="$P/patch/in.jsonl" PARITY_PATCH_OUT="$P/patch/go.jsonl" go test -count=1 -run '^TestDumpPatchOutcomes$' .)
+          python3 tools/parity/compare_patch.py "$P/patch/in.jsonl" "$P/patch/rust.jsonl" "$P/patch/go.jsonl" --show 5
+          python3 tools/parity/selftest_patch.py "$P/patch/in.jsonl" "$P/patch/rust.jsonl" "$P/patch/go.jsonl"
+      - id: bundle
+        name: Bind baseline files to exact source and toolchain
+        run: python3 tools/parity/baseline_bundle.py create --root "$RUNNER_TEMP/proof-baselines" --commit "$GITHUB_SHA" --rust-toolchain "$RUST_TOOLCHAIN" --go-version "$(go version)" --github-output "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: proof-differential-baselines
+          path: ${{ runner.temp }}/proof-baselines
+          if-no-files-found: error
+          retention-days: 7
+
   # Rust against Go on the same 30 005 generated inputs (tools/parity): the complete outcome of `parse`
   # (tree and positions, contract violations, refusal) is compared. A divergence that is not in the
   # allow list of known open ones turns the job red; the shared regression corpus (parity.json) runs in
@@ -1512,47 +1570,16 @@ jobs:
       # And for the edit of P3b (E4): 3000 generated documents, paths and values, fixed seed. The two languages must answer alike (the text byte for byte, the span, the
       # refusal), and the comparison checks the guarantees of ADR 0012 on its own (the untouched bytes, the style kept and the canonical spelling, the old tree with one
       # scalar replaced and the forms kept, the no-op, edit and back, the two orders of independent edits). Its self-test breaks the outputs in 22 ways that must turn it red.
-      - name: Edit differential, generate, dump with both languages, compare, self-test
-        run: |
-          set -e
-          P="$RUNNER_TEMP/parity-edit"
-          mkdir -p "$P"
-          python3 tools/parity/gen_edit.py "$P/in.jsonl" --count 3000
-          (cd rust && PARITY_EDIT_IN="$P/in.jsonl" PARITY_EDIT_OUT="$P/rust.jsonl" cargo +"$RUST_TOOLCHAIN" test --locked --test parity_edit_dump)
-          (cd go && PARITY_EDIT_IN="$P/in.jsonl" PARITY_EDIT_OUT="$P/go.jsonl" go test -count=1 -run '^TestDumpEditOutcomes$' .)
-          python3 tools/parity/compare_edit.py "$P/in.jsonl" "$P/rust.jsonl" "$P/go.jsonl" --show 5
-          python3 tools/parity/selftest_edit.py "$P/in.jsonl" "$P/rust.jsonl" "$P/go.jsonl"
 
       # And for the diff of P4 (D3b): 3000 generated pairs of documents with a scope, fixed seed. The two languages and the model of tools/parity/diff_model.py must
       # answer alike (the canonical bytes, the refusals with their code, phase, location, path and operand), and the comparison checks the properties of ADR 0008 on its own
       # (stability under the order of lists and sets, A against A is empty, B to A is A to B turned round, the canonical writing, the injected faults). Its self-test
       # breaks the outputs in 21 ways that must turn it red.
-      - name: Diff differential, generate, dump with both languages, compare, self-test
-        run: |
-          set -e
-          P="$RUNNER_TEMP/parity-diff"
-          mkdir -p "$P"
-          python3 tools/parity/diff_model.py --selftest
-          python3 tools/parity/gen_diff.py "$P/in.jsonl" --count 3000
-          (cd rust && PARITY_DIFF_IN="$P/in.jsonl" PARITY_DIFF_OUT="$P/rust.jsonl" cargo +"$RUST_TOOLCHAIN" test --locked --test parity_diff_dump)
-          (cd go && PARITY_DIFF_IN="$P/in.jsonl" PARITY_DIFF_OUT="$P/go.jsonl" go test -count=1 -run '^TestDumpDiffOutcomes$' .)
-          python3 tools/parity/compare_diff.py "$P/in.jsonl" "$P/rust.jsonl" "$P/go.jsonl" --show 5
-          python3 tools/parity/selftest_diff.py "$P/in.jsonl" "$P/rust.jsonl" "$P/go.jsonl"
 
       # And for the patch of P4 (P4-3): 3000 generated documents (the text with its styles, line ends, wrappers and the scalars that cannot be replaced) and a B each, fixed seed.
       # The two languages and the model of tools/parity/diff_model.py must answer alike, and the comparison checks the promises of ADR 0013 on its own (an unsupported event
       # is named first, the text is A with the canonical tokens swapped in and nothing else, the diff of the result to B has no changes, a replay and a tampered previous
       # are a conflict, the empty diff gives A back, an invalid A is refused by its own phase). Its self-test breaks the outputs in 24 ways that must turn it red.
-      - name: Patch differential, generate, dump with both languages, compare, self-test
-        run: |
-          set -e
-          P="$RUNNER_TEMP/parity-patch"
-          mkdir -p "$P"
-          python3 tools/parity/gen_patch.py "$P/in.jsonl" --count 3000
-          (cd rust && PARITY_PATCH_IN="$P/in.jsonl" PARITY_PATCH_OUT="$P/rust.jsonl" cargo +"$RUST_TOOLCHAIN" test --locked --test parity_patch_dump)
-          (cd go && PARITY_PATCH_IN="$P/in.jsonl" PARITY_PATCH_OUT="$P/go.jsonl" go test -count=1 -run '^TestDumpPatchOutcomes$' .)
-          python3 tools/parity/compare_patch.py "$P/in.jsonl" "$P/rust.jsonl" "$P/go.jsonl" --show 5
-          python3 tools/parity/selftest_patch.py "$P/in.jsonl" "$P/rust.jsonl" "$P/go.jsonl"
 
       # And for the reader of the canonical bytes of a diff (ReadDiff / read_diff, #107): 20 000 generated inputs, fixed seed: the corpus diffs, valid diffs composed from
       # their events, the same after one edit of the structure or of the writing (so that the reader meets the order, the repeated path, the empty change, the shape),
@@ -1667,7 +1694,7 @@ jobs:
   # dumps each), so that neither takes more than the time budget of a shard.
   edit-proof:
     name: "proof / edit-proof"
-    needs: scope
+    needs: [scope, proof-baselines]
     if: ${{ needs.scope.outputs.mode != 'light' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1677,16 +1704,23 @@ jobs:
         lang: [rust, go]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: proof-differential-baselines
+          path: ${{ runner.temp }}/proof-baselines
       - uses: ./.github/actions/upstream-pinned
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        if: ${{ matrix.lang == 'go' }}
         with:
           go-version: "1.27.2"
           cache-dependency-path: go/go.sum   # the module is in go/, not at the root (#94)
       - run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+        if: ${{ matrix.lang == 'rust' }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: ${{ matrix.lang == 'rust' }}
         with:
           workspaces: rust -> target
       - name: The unmutated dumps, then the planted defects of one language
@@ -1694,18 +1728,15 @@ jobs:
           LANGUAGE: ${{ matrix.lang }}
         run: |
           set -e
-          P="$RUNNER_TEMP/edit-proof"
-          mkdir -p "$P"
-          python3 tools/parity/gen_edit.py "$P/in.jsonl" --count 3000
-          (cd rust && PARITY_EDIT_IN="$P/in.jsonl" PARITY_EDIT_OUT="$P/rust.jsonl" cargo +"$RUST_TOOLCHAIN" test --locked --test parity_edit_dump)
-          (cd go && PARITY_EDIT_IN="$P/in.jsonl" PARITY_EDIT_OUT="$P/go.jsonl" go test -count=1 -run '^TestDumpEditOutcomes$' .)
+          P="$RUNNER_TEMP/proof-baselines/edit"
+          python3 tools/parity/baseline_bundle.py verify --root "$RUNNER_TEMP/proof-baselines" --commit "$GITHUB_SHA" --manifest-sha256 "${{ needs.proof-baselines.outputs.manifest_sha256 }}"
           python3 tools/parity/edit_proof.py "$P/in.jsonl" "$P/rust.jsonl" "$P/go.jsonl" --lang "$LANGUAGE"
 
   # The diff differential on real defects (P4 D3b): a defect planted in one language must turn the Rust/Go/model comparison red (the "diff:" entries of
   # tools/seeded_defects.py). One job per language, as edit-proof.
   diff-proof:
     name: "proof / diff-proof"
-    needs: scope
+    needs: [scope, proof-baselines]
     if: ${{ needs.scope.outputs.mode != 'light' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1715,16 +1746,23 @@ jobs:
         lang: [rust, go]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: proof-differential-baselines
+          path: ${{ runner.temp }}/proof-baselines
       - uses: ./.github/actions/upstream-pinned
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        if: ${{ matrix.lang == 'go' }}
         with:
           go-version: "1.27.2"
           cache-dependency-path: go/go.sum   # the module is in go/, not at the root (#94)
       - run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+        if: ${{ matrix.lang == 'rust' }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: ${{ matrix.lang == 'rust' }}
         with:
           workspaces: rust -> target
       - name: The unmutated dumps, then the planted defects of one language (diff)
@@ -1732,18 +1770,15 @@ jobs:
           LANGUAGE: ${{ matrix.lang }}
         run: |
           set -e
-          P="$RUNNER_TEMP/diff-proof"
-          mkdir -p "$P"
-          python3 tools/parity/gen_diff.py "$P/in.jsonl" --count 3000
-          (cd rust && PARITY_DIFF_IN="$P/in.jsonl" PARITY_DIFF_OUT="$P/rust.jsonl" cargo +"$RUST_TOOLCHAIN" test --locked --test parity_diff_dump)
-          (cd go && PARITY_DIFF_IN="$P/in.jsonl" PARITY_DIFF_OUT="$P/go.jsonl" go test -count=1 -run '^TestDumpDiffOutcomes$' .)
+          P="$RUNNER_TEMP/proof-baselines/diff"
+          python3 tools/parity/baseline_bundle.py verify --root "$RUNNER_TEMP/proof-baselines" --commit "$GITHUB_SHA" --manifest-sha256 "${{ needs.proof-baselines.outputs.manifest_sha256 }}"
           python3 tools/parity/diff_proof.py "$P/in.jsonl" "$P/rust.jsonl" "$P/go.jsonl" --lang "$LANGUAGE"
 
   # The patch differential on real defects (P4 P4-3): a defect planted in one language must turn the Rust/Go/model comparison red (the "patch:" entries of
   # tools/seeded_defects.py). One job per language, as edit-proof and diff-proof.
   patch-proof:
     name: "proof / patch-proof"
-    needs: scope
+    needs: [scope, proof-baselines]
     if: ${{ needs.scope.outputs.mode != 'light' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1753,16 +1788,23 @@ jobs:
         lang: [rust, go]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: proof-differential-baselines
+          path: ${{ runner.temp }}/proof-baselines
       - uses: ./.github/actions/upstream-pinned
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        if: ${{ matrix.lang == 'go' }}
         with:
           go-version: "1.27.2"
           cache-dependency-path: go/go.sum   # the module is in go/, not at the root (#94)
       - run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+        if: ${{ matrix.lang == 'rust' }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        if: ${{ matrix.lang == 'rust' }}
         with:
           workspaces: rust -> target
       - name: The unmutated dumps, then the planted defects of one language (patch)
@@ -1770,11 +1812,8 @@ jobs:
           LANGUAGE: ${{ matrix.lang }}
         run: |
           set -e
-          P="$RUNNER_TEMP/patch-proof"
-          mkdir -p "$P"
-          python3 tools/parity/gen_patch.py "$P/in.jsonl" --count 3000
-          (cd rust && PARITY_PATCH_IN="$P/in.jsonl" PARITY_PATCH_OUT="$P/rust.jsonl" cargo +"$RUST_TOOLCHAIN" test --locked --test parity_patch_dump)
-          (cd go && PARITY_PATCH_IN="$P/in.jsonl" PARITY_PATCH_OUT="$P/go.jsonl" go test -count=1 -run '^TestDumpPatchOutcomes$' .)
+          P="$RUNNER_TEMP/proof-baselines/patch"
+          python3 tools/parity/baseline_bundle.py verify --root "$RUNNER_TEMP/proof-baselines" --commit "$GITHUB_SHA" --manifest-sha256 "${{ needs.proof-baselines.outputs.manifest_sha256 }}"
           python3 tools/parity/patch_proof.py "$P/in.jsonl" "$P/rust.jsonl" "$P/go.jsonl" --lang "$LANGUAGE"
 
   proof-plan:
@@ -1969,7 +2008,7 @@ jobs:
 
   proof-compare:
     name: "proof / proof-compare"
-    needs: [inherit, quality-gate-selftest, evidence-selftest, rust, go, branch-coverage, scope, quality-lines, plan, quality-mutation-rust, quality-mutation-go, diff-plan, diff-mutation-rust, diff-mutation-go, diff-gamma, fast-list, fast-mutation-rust, fast-mutation-go, shadow-gamma, quality, fuzz-target, fuzz, seeded-defects-shard, seeded-defects, parity, edit-proof, diff-proof, patch-proof, proof-plan, proof-finish, proof-mutplan, fuzz-plan]
+    needs: [inherit, quality-gate-selftest, evidence-selftest, rust, go, branch-coverage, scope, quality-lines, plan, quality-mutation-rust, quality-mutation-go, diff-plan, diff-mutation-rust, diff-mutation-go, diff-gamma, fast-list, fast-mutation-rust, fast-mutation-go, shadow-gamma, quality, fuzz-target, fuzz, seeded-defects-shard, seeded-defects, proof-baselines, parity, edit-proof, diff-proof, patch-proof, proof-plan, proof-finish, proof-mutplan, fuzz-plan]
     if: ${{ always() && !cancelled() && github.event_name != 'pull_request' && inputs.compare_reference == true }}   # enabled only for an intentional same-commit reference comparison
     runs-on: ubuntu-latest
     timeout-minutes: 40   # it waits for the p1 run of the same commit

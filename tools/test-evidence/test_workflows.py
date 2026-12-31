@@ -439,6 +439,35 @@ class FastFullTests(unittest.TestCase):
         self.assertIn('fast_ran && test "$PLAN" = skipped', self.text)
         self.assertIn('fast_not && test "$PLAN" = success', self.text)
 
+    def test_edit_diff_patch_proofs_share_one_exact_digest_bound_baseline(self):
+        producer = self.jobs["proof-baselines"]
+        self.assertIn("scope", _needs(producer))
+        self.assertIn("mode != 'light'", producer["if"])
+        producer_run = "\n".join(step.get("run", "") for step in producer["steps"])
+        for kind in ("edit", "diff", "patch"):
+            self.assertIn("gen_%s.py" % kind, producer_run)
+            self.assertIn("compare_%s.py" % kind, producer_run)
+            self.assertIn("selftest_%s.py" % kind, producer_run)
+        self.assertIn("baseline_bundle.py create", producer_run)
+        self.assertTrue(any(step.get("with", {}).get("name") == "proof-differential-baselines"
+                            for step in producer["steps"]))
+
+        for name, kind in (("edit-proof", "edit"), ("diff-proof", "diff"), ("patch-proof", "patch")):
+            job = self.jobs[name]
+            self.assertIn("proof-baselines", _needs(job))
+            run = "\n".join(step.get("run", "") for step in job["steps"])
+            self.assertIn("baseline_bundle.py verify", run)
+            self.assertIn("P=\"$RUNNER_TEMP/proof-baselines/%s\"" % kind, run)
+            self.assertNotIn("gen_%s.py" % kind, run)
+            go_setup = next(step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/setup-go@"))
+            rust_setup = next(step for step in job["steps"] if str(step.get("run", "")).startswith("rustup toolchain install"))
+            self.assertEqual(go_setup["if"], "${{ matrix.lang == 'go' }}")
+            self.assertEqual(rust_setup["if"], "${{ matrix.lang == 'rust' }}")
+
+        parity = "\n".join(step.get("run", "") for step in self.jobs["parity"]["steps"])
+        for kind in ("edit", "diff", "patch"):
+            self.assertNotIn("gen_%s.py" % kind, parity)
+
     def test_every_shard_the_gate_expects_has_a_matrix_entry(self):
         self.assertEqual(self.jobs["fast-mutation-rust"]["strategy"]["matrix"]["shard"], "${{ fromJSON(needs.fast-list.outputs.rust_shards) }}")
         self.assertEqual(self.jobs["fast-mutation-go"]["strategy"]["matrix"]["shard"], "${{ fromJSON(needs.fast-list.outputs.go_shards) }}")
