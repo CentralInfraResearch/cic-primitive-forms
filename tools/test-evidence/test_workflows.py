@@ -421,7 +421,9 @@ class FastFullTests(unittest.TestCase):
                 self.assertIn("needs.scope.outputs.engine == 'fast'", self.jobs[name]["if"])
                 self.assertIn("always()", self.jobs[name]["if"])
             else:
-                self.assertEqual(self.jobs[name]["if"], "${{ needs.scope.outputs.engine == 'fast' }}", name)
+                self.assertIn("!cancelled()", self.jobs[name]["if"], name)
+                self.assertIn("needs.scope.outputs.engine == 'fast'", self.jobs[name]["if"], name)
+                self.assertIn("needs.fast-list.result == 'success'", self.jobs[name]["if"], name)
         for name in self.CLASSIC:
             self.assertIn("mode == 'full' && needs.scope.outputs.engine == 'classic'", self.jobs[name]["if"], name)
 
