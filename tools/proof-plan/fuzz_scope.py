@@ -22,6 +22,7 @@ RUST_BUILD = re.compile(r"^(rust/(Cargo\.toml|Cargo\.lock)|rust/fuzz/(Cargo\.tom
 
 
 def graph_reach(nodes, entries):
+    """Map every dependency node to the fuzz targets that can reach it."""
     reach = {ident: set() for ident in nodes}
     for ident, target in entries:
         todo, seen = [ident], set()
@@ -36,6 +37,7 @@ def graph_reach(nodes, entries):
 
 
 def build_go(graph, plan):
+    """Build a qualified Go object-to-fuzz-target map from the typed dependency graph."""
     if plan.get("extractor_errors", {}).get("go"):
         raise ValueError("Go extractor reported an error")
     qualified = set(plan.get("qualified", {}).get("go", []))
@@ -97,6 +99,7 @@ def rust_import_roots(path, text):
 
 
 def rust_symbol(node_id):
+    """Extract the Rust symbol name from a supported SCIP node identifier."""
     tail = node_id.rsplit("::", 1)[-1]
     for suffix in ("().", "#", "."):
         if tail.endswith(suffix):
@@ -121,6 +124,7 @@ def rust_source_is_opaque(target, text):
 
 
 def build_rust(graph, plan, repo):
+    """Build a conservative Rust fuzz-target map from qualified API roots and graph reachability."""
     if plan.get("extractor_errors", {}).get("rust"):
         raise ValueError("Rust extractor reported an error")
     qualified = set(plan.get("qualified", {}).get("rust", []))
@@ -187,6 +191,7 @@ def build_rust(graph, plan, repo):
 
 
 def build(go_graph, rust_graph, plan, repo, commit):
+    """Combine exact-commit Go and Rust maps, preserving opaque target fallbacks."""
     if plan.get("tooling_trust") != "main":
         raise ValueError("planner is not trusted from main")
     return {"schema": SCHEMA, "commit": commit,
@@ -194,6 +199,7 @@ def build(go_graph, rust_graph, plan, repo, commit):
 
 
 def rust_patch_ranges(text):
+    """Read changed Rust source line ranges from the diff-gate unified patch."""
     current, ranges = None, {}
     for line in text.splitlines():
         if line.startswith("+++ b/"):
@@ -288,6 +294,7 @@ def target_scope(scope, changed, go_ranges, rust_patch):
 
 
 def main(argv=None):
+    """Build or apply a fuzz-target scope map, falling back conservatively on uncertainty."""
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build")

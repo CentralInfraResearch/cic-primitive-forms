@@ -17,6 +17,7 @@ from shard_plan import PlanError, regex_of  # noqa: E402
 
 
 def make_groups(scope, names, commit):
+    """Group Rust mutants by proven test exclusions, with a full-suite fallback group."""
     groups = {}
     for name in names:
         choice = ms.rust_select(scope, name, commit)
@@ -38,6 +39,7 @@ def cargo_args(skip):
 
 
 def aggregate(reports, expected, out):
+    """Combine group reports only when every expected mutant appears exactly once."""
     outcomes = []
     seen = []
     totals = {"caught": 0, "missed": 0, "timeout": 0, "unviable": 0}
@@ -67,6 +69,7 @@ def aggregate(reports, expected, out):
 
 
 def run_groups(scope_path, names_path, patch, commit, crate, toolchain, outdir, timeout=120):
+    """Run each exact Rust mutant group after a full unmutated test baseline."""
     scope = None
     if scope_path and os.path.isfile(scope_path):
         try:
@@ -122,6 +125,7 @@ def run_groups(scope_path, names_path, patch, commit, crate, toolchain, outdir, 
 
 
 def main():
+    """Build mutant groups, execute them, or validate and aggregate their outcomes."""
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("groups")

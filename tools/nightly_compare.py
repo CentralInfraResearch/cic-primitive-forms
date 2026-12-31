@@ -26,6 +26,7 @@ def classify(name):
 
 
 def seconds(job):
+    """Return a job's elapsed runner seconds, or None when timestamps are unavailable."""
     if not job.get("started_at") or not job.get("completed_at"):
         return None
     start = datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
@@ -72,6 +73,7 @@ def compare_jobs(jobs):
 
 
 def gh_json(args):
+    """Fetch JSON from GitHub with gh and raise a bounded error on API failure."""
     result = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
     if result.returncode:
         raise RuntimeError(result.stderr.strip()[-400:])
@@ -79,6 +81,7 @@ def gh_json(args):
 
 
 def main(argv=None):
+    """Verify the run SHA, compare its P1 jobs, and emit the human and JSON reports."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--repo", required=True)
     ap.add_argument("--run-id", required=True)

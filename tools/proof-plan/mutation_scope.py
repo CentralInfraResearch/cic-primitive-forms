@@ -18,6 +18,7 @@ RUST_SCHEMA = "cic-proof-plan/rust-mutation-scope/v1"
 
 
 def build(graph, plan, commit):
+    """Create a qualified exact-commit Go object-to-test reachability map."""
     if plan.get("tooling_trust") != "main" or plan.get("extractor_errors", {}).get("go"):
         raise ValueError("planner/extractor is not trusted and clean")
     qualified = set(plan.get("qualified", {}).get("go", []))
@@ -254,6 +255,7 @@ def select(scope, package_dir, rel_file, original, changed, expected_commit=None
 
 
 def main():
+    """Build or apply a fail-closed Go mutation test scope map."""
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build")

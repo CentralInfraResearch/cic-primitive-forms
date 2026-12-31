@@ -17,6 +17,7 @@ BUILDER_FILES = ("plan.py", "graph_cache.py", "rust_graph.py")
 
 
 def read_json(path):
+    """Read a UTF-8 JSON file from the graph-cache bundle."""
     with open(path, encoding="utf-8") as fh:
         return json.load(fh)
 
@@ -69,6 +70,7 @@ def resolve(kind, event, base_ref="", base_sha="", nightly_sha="", branch_sha=""
 
 
 def digest(path):
+    """Return the SHA-256 digest and byte size for one cache member."""
     h = hashlib.sha256()
     with open(path, "rb") as fh:
         for block in iter(lambda: fh.read(1024 * 1024), b""):
@@ -82,6 +84,7 @@ def builder_identity(directory):
 
 
 def stamp(directory, plan_path, tree_commit):
+    """Create an exact-input manifest binding raw graphs to commit and tool identities."""
     plan = read_json(plan_path)
     plan_commit = plan.get("commit")
     if not isinstance(plan_commit, str) or not SHA.fullmatch(plan_commit) or not SHA.fullmatch(tree_commit):
@@ -111,6 +114,7 @@ def stamp(directory, plan_path, tree_commit):
 
 
 def verify(directory, expected_commit, expected_plan=None):
+    """Verify cache members and reject mismatched commit, manifest, or planner identity."""
     meta_path = os.path.join(directory, "graph-cache.json")
     meta = read_json(meta_path)
     if meta.get("schema") != SCHEMA or meta.get("commit") != expected_commit or not SHA.fullmatch(expected_commit):
@@ -160,6 +164,7 @@ def compare_graphs(before_path, after_path):
 
 
 def main():
+    """Resolve, stamp, verify, compare, or annotate a raw dependency graph cache."""
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("resolve")
