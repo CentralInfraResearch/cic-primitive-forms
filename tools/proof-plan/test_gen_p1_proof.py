@@ -3,6 +3,7 @@
     python3 -m unittest test_gen_p1_proof
 """
 import os
+import subprocess
 import sys
 import unittest
 
@@ -27,7 +28,7 @@ class Generated(unittest.TestCase):
             for field in ("needs", "if", "strategy", "runs-on", "steps", "outputs", "timeout-minutes"):
                 if k in ("rust", "go") and field in ("needs", "steps"):
                     continue   # wired to the planner: see the tests below
-                if k == "fuzz-target" and field in ("needs", "if", "strategy"):
+                if k == "fuzz-target" and field in ("needs", "if", "strategy", "steps"):
                     continue   # uses the proof-primary object-to-fuzz target matrix
                 if k == "fuzz" and field in ("needs", "steps"):
                     continue   # aggregates the refined target matrix
@@ -117,10 +118,36 @@ class Generated(unittest.TestCase):
         self.assertIn("retaining the full existing language matrix", select)
         target = PROOF["jobs"]["fuzz-target"]
         self.assertIn("fuzz-plan", target["needs"])
-        self.assertIn("needs.fuzz-plan.outputs.matrix", target["strategy"]["matrix"]["target"])
+        self.assertIn("needs.fuzz-plan.outputs.matrix", target["strategy"]["matrix"]["include"])
+        self.assertNotIn("if", target)
+        self.assertEqual(set(target["strategy"]["matrix"]), {"include"})
+        self.assertIn("matrix.lang", target["name"])
+        self.assertIn("matrix.name", target["name"])
+        self.assertNotIn("matrix.target", str(target))
         aggregator = PROOF["jobs"]["fuzz"]
         self.assertIn("fuzz-plan", aggregator["needs"])
         self.assertEqual(aggregator["steps"][0]["env"]["MATRIX"], "${{ needs.fuzz-plan.outputs.matrix }}")
+
+    def test_quality_aggregate_allows_only_zero_count_diff_jobs_to_skip(self):
+        quality = PROOF["jobs"]["quality"]
+        step = next(s["run"] for s in quality["steps"] if s.get("name") == "The measurements ran")
+        env = next(s["env"] for s in quality["steps"] if s.get("name") == "The measurements ran")
+        self.assertEqual(env["DIFF_RUST_N"], "${{ needs.diff-plan.outputs.rust_mutants }}")
+        self.assertEqual(env["DIFF_GO_N"], "${{ needs.diff-plan.outputs.go_mutants }}")
+        self.assertIn("diff_result", step)
+        self.assertIn("test \"$result\" = skipped", step)
+        self.assertIn("test \"$result\" = success", step)
+        helper = step.split("# a job that was skipped", 1)[0].strip()
+        for count, result, want in (("0", "skipped", 0), ("0", "success", 1), ("3", "success", 0), ("3", "skipped", 1), ("", "skipped", 1)):
+            with self.subTest(count=count, result=result):
+                checked = subprocess.run(
+                    ["bash", "-c", helper + '\ndiff_result "$1" "$2" Rust', "quality-check", count, result],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(checked.returncode, want, checked.stdout + checked.stderr)
 
     def test_the_compare_job_waits_for_every_other_job_and_nothing_waits_for_it(self):
         c = PROOF["jobs"]["proof-compare"]
@@ -274,7 +301,7 @@ class Generated(unittest.TestCase):
             self.assertNotEqual(j["name"], k)
 
     def test_matrix_job_name_is_kept_after_the_prefix(self):
-        self.assertEqual(PROOF["jobs"]["fuzz-target"]["name"], "proof / " + P1["jobs"]["fuzz-target"]["name"])
+        self.assertEqual(PROOF["jobs"]["fuzz-target"]["name"], "proof / fuzz-target (${{ matrix.lang }} ${{ matrix.name }})")
 
     def test_triggers(self):
         on = PROOF[True] if True in PROOF else PROOF["on"]  # PyYAML reads the key `on` as True

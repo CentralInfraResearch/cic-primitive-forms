@@ -1081,6 +1081,8 @@ jobs:
           LINES: ${{ needs.quality-lines.result }}
           PLAN: ${{ needs.plan.result }}
           DIFF_PLAN: ${{ needs.diff-plan.result }}
+          DIFF_RUST_N: ${{ needs.diff-plan.outputs.rust_mutants }}
+          DIFF_GO_N: ${{ needs.diff-plan.outputs.go_mutants }}
           FULL_RUST: ${{ needs.quality-mutation-rust.result }}
           FULL_GO: ${{ needs.quality-mutation-go.result }}
           DIFF_RUST: ${{ needs.diff-mutation-rust.result }}
@@ -1090,6 +1092,17 @@ jobs:
           FAST_RUST: ${{ needs.fast-mutation-rust.result }}
           FAST_GO: ${{ needs.fast-mutation-go.result }}
         run: |
+          diff_result() {
+            local count=$1 result=$2 language=$3
+            case "$count" in
+              ''|*[!0-9]*) echo "$language diff mutant count is missing or invalid: '$count'"; return 1 ;;
+            esac
+            if [ "$count" -eq 0 ]; then
+              test "$result" = skipped || { echo "$language diff mutation ran with zero planned mutants ($result)"; return 1; }
+            else
+              test "$result" = success || { echo "$language has $count planned diff mutants but its job was $result"; return 1; }
+            fi
+          }
           # a job that was skipped counts as passed in a plain `needs`: only the jobs of the mode that was chosen may be skipped, the
           # ones of the mode that was chosen must have succeeded, and the other mode's must not have run at all
           test "$SCOPE" = success
@@ -1100,11 +1113,11 @@ jobs:
           case "$MODE" in
             full)
               if [ "$ENGINE" = fast ]; then
-                fast_ran && test "$PLAN" = skipped && test "$FULL_RUST" = skipped && test "$FULL_GO" = skipped && test "$DIFF_PLAN" = success && test "$DIFF_RUST" = success && test "$DIFF_GO" = success
+                fast_ran && test "$PLAN" = skipped && test "$FULL_RUST" = skipped && test "$FULL_GO" = skipped && test "$DIFF_PLAN" = success && diff_result "$DIFF_RUST_N" "$DIFF_RUST" Rust && diff_result "$DIFF_GO_N" "$DIFF_GO" Go
               else
                 fast_not && test "$PLAN" = success && test "$FULL_RUST" = success && test "$FULL_GO" = success && test "$DIFF_PLAN" = skipped && test "$DIFF_RUST" = skipped && test "$DIFF_GO" = skipped
               fi ;;
-            diff) fast_not && test "$PLAN" = skipped && test "$DIFF_PLAN" = success && test "$DIFF_RUST" = success && test "$DIFF_GO" = success && test "$FULL_RUST" = skipped && test "$FULL_GO" = skipped ;;
+            diff) fast_not && test "$PLAN" = skipped && test "$DIFF_PLAN" = success && diff_result "$DIFF_RUST_N" "$DIFF_RUST" Rust && diff_result "$DIFF_GO_N" "$DIFF_GO" Go && test "$FULL_RUST" = skipped && test "$FULL_GO" = skipped ;;
             *) echo "unknown mode '$MODE'"; false ;;
           esac
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1261,66 +1274,65 @@ jobs:
   # and says "not run" when no target was needed: a language that did not run is never reported as passed.
   fuzz-target:
     needs: [scope, fuzz-plan]
-    if: ${{ needs.scope.outputs.mode != 'light' && needs.fuzz-plan.outputs.matrix != '[]' }}
-    name: "proof / fuzz-target (${{ matrix.target.lang }} ${{ matrix.target.name }})"
+    name: "proof / fuzz-target (${{ matrix.lang }} ${{ matrix.name }})"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(needs.fuzz-plan.outputs.matrix) }}
+        include: ${{ fromJSON(needs.fuzz-plan.outputs.matrix) }}
     env:
-      TARGET: ${{ matrix.target.name }}
+      TARGET: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        if: ${{ matrix.target.lang == 'go' }}
+        if: ${{ matrix.lang == 'go' }}
         with:
           go-version: "1.27.2"
           cache-dependency-path: go/go.sum   # the module is in go/, not at the root (#94)
       - name: Go, 60 seconds
-        if: ${{ matrix.target.lang == 'go' }}
+        if: ${{ matrix.lang == 'go' }}
         run: |
           cd go
           go test -run '^$' -fuzz "^Fuzz${TARGET}\$" -fuzztime 60s ./...
       # The fuzz jobs can fail: a committed canary input is a failure when CIC_FUZZ_CANARY is set.
       - name: Seeded proof, the canary turns this Go target red
-        if: ${{ matrix.target.lang == 'go' }}
+        if: ${{ matrix.lang == 'go' }}
         run: |
           set +e
           (cd go && CIC_FUZZ_CANARY=1 go test -run "^Fuzz${TARGET}\$" ./...)
           test $? -ne 0 || { echo "Go canary did not fail for $TARGET"; exit 1; }
       - name: Rust nightly, and the pinned toolchain that builds the cached cargo-fuzz
-        if: ${{ matrix.target.lang == 'rust' }}
+        if: ${{ matrix.lang == 'rust' }}
         run: |
           rustup toolchain install nightly-2026-10-17 --profile minimal
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
       - name: Tool, cargo-fuzz (pinned)
-        if: ${{ matrix.target.lang == 'rust' }}
+        if: ${{ matrix.lang == 'rust' }}
         uses: ./.github/actions/cached-tool
         with:
           kind: cargo
           name: cargo-fuzz
           spec: cargo-fuzz@0.13.2
       - name: Environment for the evidence record
-        if: ${{ matrix.target.lang == 'rust' }}
+        if: ${{ matrix.lang == 'rust' }}
         continue-on-error: true
         run: |
           mkdir -p "$RUNNER_TEMP/env"
           python3 tools/test-evidence/evidence.py env --fields tool:cargo-fuzz,runner --toolchain nightly-2026-10-17 --out "$RUNNER_TEMP/env/env.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ matrix.target.lang == 'rust' }}
+        if: ${{ matrix.lang == 'rust' }}
         continue-on-error: true
         with:
-          name: env-fuzz-${{ matrix.target.name }}
+          name: env-fuzz-${{ matrix.name }}
           path: ${{ runner.temp }}/env/env.json
           if-no-files-found: warn
       - name: Rust, 60 seconds
-        if: ${{ matrix.target.lang == 'rust' }}
+        if: ${{ matrix.lang == 'rust' }}
         working-directory: rust
         run: cargo +nightly-2026-10-17 fuzz run "$TARGET" -- -max_total_time=60
       - name: Seeded proof, the canary turns this Rust target red
-        if: ${{ matrix.target.lang == 'rust' }}
+        if: ${{ matrix.lang == 'rust' }}
         run: |
           set +e
           (cd rust && CIC_FUZZ_CANARY=1 cargo +nightly-2026-10-17 fuzz run "$TARGET" fuzz/canary/CANARY)

@@ -953,6 +953,8 @@ jobs:
           LINES: ${{ needs.quality-lines.result }}
           PLAN: ${{ needs.plan.result }}
           DIFF_PLAN: ${{ needs.diff-plan.result }}
+          DIFF_RUST_N: ${{ needs.diff-plan.outputs.rust_mutants }}
+          DIFF_GO_N: ${{ needs.diff-plan.outputs.go_mutants }}
           FULL_RUST: ${{ needs.quality-mutation-rust.result }}
           FULL_GO: ${{ needs.quality-mutation-go.result }}
           DIFF_RUST: ${{ needs.diff-mutation-rust.result }}
@@ -962,6 +964,17 @@ jobs:
           FAST_RUST: ${{ needs.fast-mutation-rust.result }}
           FAST_GO: ${{ needs.fast-mutation-go.result }}
         run: |
+          diff_result() {
+            local count=$1 result=$2 language=$3
+            case "$count" in
+              ''|*[!0-9]*) echo "$language diff mutant count is missing or invalid: '$count'"; return 1 ;;
+            esac
+            if [ "$count" -eq 0 ]; then
+              test "$result" = skipped || { echo "$language diff mutation ran with zero planned mutants ($result)"; return 1; }
+            else
+              test "$result" = success || { echo "$language has $count planned diff mutants but its job was $result"; return 1; }
+            fi
+          }
           # a job that was skipped counts as passed in a plain `needs`: only the jobs of the mode that was chosen may be skipped, the
           # ones of the mode that was chosen must have succeeded, and the other mode's must not have run at all
           test "$SCOPE" = success
@@ -972,11 +985,11 @@ jobs:
           case "$MODE" in
             full)
               if [ "$ENGINE" = fast ]; then
-                fast_ran && test "$PLAN" = skipped && test "$FULL_RUST" = skipped && test "$FULL_GO" = skipped && test "$DIFF_PLAN" = success && test "$DIFF_RUST" = success && test "$DIFF_GO" = success
+                fast_ran && test "$PLAN" = skipped && test "$FULL_RUST" = skipped && test "$FULL_GO" = skipped && test "$DIFF_PLAN" = success && diff_result "$DIFF_RUST_N" "$DIFF_RUST" Rust && diff_result "$DIFF_GO_N" "$DIFF_GO" Go
               else
                 fast_not && test "$PLAN" = success && test "$FULL_RUST" = success && test "$FULL_GO" = success && test "$DIFF_PLAN" = skipped && test "$DIFF_RUST" = skipped && test "$DIFF_GO" = skipped
               fi ;;
-            diff) fast_not && test "$PLAN" = skipped && test "$DIFF_PLAN" = success && test "$DIFF_RUST" = success && test "$DIFF_GO" = success && test "$FULL_RUST" = skipped && test "$FULL_GO" = skipped ;;
+            diff) fast_not && test "$PLAN" = skipped && test "$DIFF_PLAN" = success && diff_result "$DIFF_RUST_N" "$DIFF_RUST" Rust && diff_result "$DIFF_GO_N" "$DIFF_GO" Go && test "$FULL_RUST" = skipped && test "$FULL_GO" = skipped ;;
             *) echo "unknown mode '$MODE'"; false ;;
           esac
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

@@ -234,10 +234,15 @@ def wire_fuzz_scope(text):
     a, b = job_block(text, "fuzz-target")
     block = text[a:b]
     block = once(block, "    needs: scope\n", "    needs: [scope, fuzz-plan]\n")
-    block = once(block, "    if: ${{ needs.scope.outputs.mode != 'light' && needs.scope.outputs.fuzz_matrix != '[]' }}\n",
-                 "    if: ${{ needs.scope.outputs.mode != 'light' && needs.fuzz-plan.outputs.matrix != '[]' }}\n")
+    # Dynamic matrices are an object with an `include` array. An array of
+    # objects assigned as one matrix dimension can be silently skipped by
+    # Actions before any target job is expanded.
+    block = once(block, "    if: ${{ needs.scope.outputs.mode != 'light' && needs.scope.outputs.fuzz_matrix != '[]' }}\n", "")
     block = once(block, "        target: ${{ fromJSON(needs.scope.outputs.fuzz_matrix) }}\n",
-                 "        target: ${{ fromJSON(needs.fuzz-plan.outputs.matrix) }}\n")
+                 "        include: ${{ fromJSON(needs.fuzz-plan.outputs.matrix) }}\n")
+    block = block.replace("${{ matrix.target.lang }}", "${{ matrix.lang }}")
+    block = block.replace("${{ matrix.target.name }}", "${{ matrix.name }}")
+    block = block.replace("${{ matrix.target.", "${{ matrix.")
     text = text[:a] + block + text[b:]
     a, b = job_block(text, "fuzz")
     block = text[a:b]
