@@ -14,14 +14,17 @@ FILES = tuple("%s/%s" % (kind, name) for kind in KINDS for name in ("in.jsonl", 
 
 
 def canonical(value):
+    """Return the stable UTF-8 JSON representation used for the bundle manifest."""
     return (json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
 
 
 def sha256(data):
+    """Return the lowercase SHA-256 digest of a byte string."""
     return hashlib.sha256(data).hexdigest()
 
 
 def regular_bytes(root, rel):
+    """Read one regular bundle file, refusing symlinks and other file types."""
     path = os.path.join(root, *rel.split("/"))
     st = os.lstat(path)
     if not stat.S_ISREG(st.st_mode):
@@ -31,6 +34,7 @@ def regular_bytes(root, rel):
 
 
 def create(root, commit, rust_toolchain, go_version):
+    """Write a manifest binding every fixed baseline file to source and toolchain."""
     if len(commit) != 40 or any(c not in "0123456789abcdef" for c in commit):
         raise ValueError("commit must be a full lowercase Git SHA-1")
     records = {rel: sha256(regular_bytes(root, rel)) for rel in FILES}
@@ -45,6 +49,7 @@ def create(root, commit, rust_toolchain, go_version):
 
 
 def verify(root, commit, expected_manifest_sha256):
+    """Verify the trusted producer digest, exact source revision, inventory and file bytes."""
     raw = regular_bytes(root, "manifest.json")
     if sha256(raw) != expected_manifest_sha256:
         raise ValueError("manifest digest differs from the producer job output")
@@ -64,6 +69,7 @@ def verify(root, commit, expected_manifest_sha256):
 
 
 def main(argv=None):
+    """Create or verify a baseline bundle from the command line; fail closed on errors."""
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     make = sub.add_parser("create")
