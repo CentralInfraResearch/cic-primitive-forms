@@ -103,6 +103,14 @@ class Generated(unittest.TestCase):
         for expected in ("rust-mutation-scope.json", "--names", "--patch", "--commit"):
             self.assertIn(expected, run)
 
+    def test_fast_full_mutations_run_after_expected_skipped_diff_jobs(self):
+        for name in ("fast-mutation-rust", "fast-mutation-go"):
+            with self.subTest(job=name):
+                job = PROOF["jobs"][name]
+                self.assertIn("!cancelled()", job["if"])
+                self.assertIn("needs.scope.outputs.engine == 'fast'", job["if"])
+                self.assertIn("needs.fast-list.result == 'success'", job["if"])
+
     def test_fuzz_pr_matrix_is_refined_by_exact_proof_map_with_coarse_fallback(self):
         plan = PROOF["jobs"]["fuzz-plan"]
         self.assertEqual(plan["needs"], ["scope", "proof-plan"])

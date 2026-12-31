@@ -994,7 +994,10 @@ jobs:
   fast-mutation-rust:
     name: "proof / fast-mutation-rust"
     needs: [scope, fast-list]
-    if: ${{ needs.scope.outputs.engine == 'fast' }}
+    # The fast-list job is deliberately downstream of diff jobs that can be skipped when their
+    # language has no changed mutants. Override the implicit success() check so that those
+    # expected skips do not suppress this independent full-population measurement.
+    if: ${{ !cancelled() && needs.scope.outputs.engine == 'fast' && needs.fast-list.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -1029,7 +1032,8 @@ jobs:
   fast-mutation-go:
     name: "proof / fast-mutation-go"
     needs: [scope, fast-list]
-    if: ${{ needs.scope.outputs.engine == 'fast' }}
+    # See fast-mutation-rust: an expected skipped diff shard must not suppress the full run.
+    if: ${{ !cancelled() && needs.scope.outputs.engine == 'fast' && needs.fast-list.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
