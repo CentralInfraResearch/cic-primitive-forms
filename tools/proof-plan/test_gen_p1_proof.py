@@ -124,7 +124,7 @@ class Generated(unittest.TestCase):
         self.assertEqual(len(target["strategy"]["matrix"]["target"]), 30)
         self.assertIn("go_Parse", target["strategy"]["matrix"]["target"])
         self.assertIn("rust_parse", target["strategy"]["matrix"]["target"])
-        self.assertNotIn("if", target)
+        self.assertEqual(target["if"], "${{ always() }}")
         selector = target["steps"][0]
         self.assertEqual(selector["id"], "selected")
         self.assertIn("needs.fuzz-plan.outputs.selected", selector["env"]["SELECTED"])

@@ -234,6 +234,7 @@ def wire_fuzz_scope(text):
     a, b = job_block(text, "fuzz-target")
     block = text[a:b]
     block = once(block, "    needs: scope\n", "    needs: [scope, fuzz-plan]\n")
+    block = once(block, "    needs: [scope, fuzz-plan]\n", "    needs: [scope, fuzz-plan]\n    if: ${{ always() }}\n")
     # Use a static one-dimensional matrix. Include-only and dependent-output
     # matrices were skipped by Actions; one scalar target reliably expands
     # into one job per target. Each job's steps are planner-gated.

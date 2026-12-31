@@ -1274,6 +1274,7 @@ jobs:
   # and says "not run" when no target was needed: a language that did not run is never reported as passed.
   fuzz-target:
     needs: [scope, fuzz-plan]
+    if: ${{ always() }}
     name: "proof / fuzz-target (${{ matrix.target }})"
     runs-on: ubuntu-latest
     timeout-minutes: 15
