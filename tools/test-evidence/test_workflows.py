@@ -478,9 +478,11 @@ class FastFullTests(unittest.TestCase):
         gate = next(st for st in self.jobs["quality"]["steps"] if st.get("name", "").startswith("Gate, the diff"))
         self.assertEqual(gate["if"], both)
         self.assertIn("--diff", gate["run"])
-        # and the gate wants them to have run, not merely not failed
-        self.assertIn('fast_ran && test "$PLAN" = skipped && test "$FULL_RUST" = skipped && test "$FULL_GO" = skipped && test "$DIFF_PLAN" = success '
-                      '&& test "$DIFF_RUST" = success && test "$DIFF_GO" = success', self.text)
+        # A zero-mutant language is valid only when its job is skipped; when
+        # the planner found mutants, that language's job must have succeeded.
+        self.assertIn('diff_result "$DIFF_RUST_N" "$DIFF_RUST" Rust', self.text)
+        self.assertIn('diff_result "$DIFF_GO_N" "$DIFF_GO" Go', self.text)
+        self.assertNotIn('&& test "$DIFF_RUST" = success && test "$DIFF_GO" = success', self.text)
 
 
 @unittest.skipIf(yaml is None, "no PyYAML")
