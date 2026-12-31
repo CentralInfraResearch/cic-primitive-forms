@@ -260,6 +260,9 @@ def wire_fuzz_scope(text):
         block = block.replace("if: ${{ matrix.target.lang == '%s' }}" % language,
                               "if: ${{ steps.selected.outputs.run == 'true' && startsWith(matrix.target, '%s_') }}" % language)
     block = block.replace("${TARGET}", "${TARGET#*_}")
+    # The proof matrix carries language-qualified IDs (rust_access/go_Access), while
+    # cargo-fuzz and the native test commands require the actual target name.
+    block = block.replace('"$TARGET"', '"${TARGET#*_}"')
     text = text[:a] + block + text[b:]
     a, b = job_block(text, "fuzz")
     block = text[a:b]

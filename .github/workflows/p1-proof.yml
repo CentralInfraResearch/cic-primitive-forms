@@ -1373,14 +1373,14 @@ jobs:
       - name: Rust, 60 seconds
         if: ${{ steps.selected.outputs.run == 'true' && startsWith(matrix.target, 'rust_') }}
         working-directory: rust
-        run: cargo +nightly-2026-10-17 fuzz run "$TARGET" -- -max_total_time=60
+        run: cargo +nightly-2026-10-17 fuzz run "${TARGET#*_}" -- -max_total_time=60
       - name: Seeded proof, the canary turns this Rust target red
         if: ${{ steps.selected.outputs.run == 'true' && startsWith(matrix.target, 'rust_') }}
         run: |
           set +e
-          (cd rust && CIC_FUZZ_CANARY=1 cargo +nightly-2026-10-17 fuzz run "$TARGET" fuzz/canary/CANARY)
+          (cd rust && CIC_FUZZ_CANARY=1 cargo +nightly-2026-10-17 fuzz run "${TARGET#*_}" fuzz/canary/CANARY)
           test $? -ne 0 || { echo "Rust canary did not fail for $TARGET"; exit 1; }
-          (cd rust && cargo +nightly-2026-10-17 fuzz run "$TARGET" fuzz/canary/CANARY)
+          (cd rust && cargo +nightly-2026-10-17 fuzz run "${TARGET#*_}" fuzz/canary/CANARY)
           test $? -eq 0 || { echo "the canary input must pass when the switch is off ($TARGET)"; exit 1; }
 
   fuzz:

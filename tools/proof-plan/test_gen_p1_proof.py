@@ -320,6 +320,9 @@ class Generated(unittest.TestCase):
 
     def test_matrix_job_name_is_kept_after_the_prefix(self):
         self.assertEqual(PROOF["jobs"]["fuzz-target"]["name"], "proof / fuzz-target (${{ matrix.target }})")
+        fuzz_steps = "\n".join(step.get("run", "") for step in PROOF["jobs"]["fuzz-target"]["steps"])
+        self.assertIn('fuzz run "${TARGET#*_}"', fuzz_steps)
+        self.assertIn('Fuzz${TARGET#*_}', fuzz_steps)
 
     def test_triggers(self):
         on = PROOF[True] if True in PROOF else PROOF["on"]  # PyYAML reads the key `on` as True
