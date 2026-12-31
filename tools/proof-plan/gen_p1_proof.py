@@ -234,12 +234,12 @@ def wire_fuzz_scope(text):
     a, b = job_block(text, "fuzz-target")
     block = text[a:b]
     block = once(block, "    needs: scope\n", "    needs: [scope, fuzz-plan]\n")
-    # Dynamic matrices are an object with an `include` array. An array of
-    # objects assigned as one matrix dimension can be silently skipped by
-    # Actions before any target job is expanded.
+    # GitHub Actions expects the dynamic matrix expression to yield the
+    # complete matrix object (for example {"include":[...]}), not an
+    # expression nested under matrix.include.
     block = once(block, "    if: ${{ needs.scope.outputs.mode != 'light' && needs.scope.outputs.fuzz_matrix != '[]' }}\n", "")
-    block = once(block, "        target: ${{ fromJSON(needs.scope.outputs.fuzz_matrix) }}\n",
-                 "        include: ${{ fromJSON(needs.fuzz-plan.outputs.matrix) }}\n")
+    block = once(block, "      matrix:\n        target: ${{ fromJSON(needs.scope.outputs.fuzz_matrix) }}\n",
+                 "      matrix: ${{ fromJSON(needs.fuzz-plan.outputs.matrix) }}\n")
     block = block.replace("${{ matrix.target.lang }}", "${{ matrix.lang }}")
     block = block.replace("${{ matrix.target.name }}", "${{ matrix.name }}")
     block = block.replace("${{ matrix.target.", "${{ matrix.")
@@ -248,7 +248,9 @@ def wire_fuzz_scope(text):
     block = text[a:b]
     block = once(block, "    needs: [scope, fuzz-target]\n", "    needs: [scope, fuzz-plan, fuzz-target]\n")
     block = once(block, "          MATRIX: ${{ needs.scope.outputs.fuzz_matrix }}\n",
-                 "          MATRIX: ${{ needs.fuzz-plan.outputs.matrix }}\n")
+                 "          MATRIX: ${{ needs.fuzz-plan.outputs.matrix }}\n          MATRIX_COUNT: ${{ needs.fuzz-plan.outputs.matrix_count }}\n")
+    block = once(block, "            skipped) test \"$MATRIX\" = '[]' || { echo \"the fuzz targets were needed ($MATRIX) and did not run\"; exit 1; }\n",
+                 "            skipped) test \"$MATRIX_COUNT\" = 0 || { echo \"the fuzz targets were needed ($MATRIX) and did not run\"; exit 1; }\n")
     return text[:a] + block + text[b:]
 
 
@@ -260,6 +262,7 @@ FUZZ_PLAN_JOB = r"""
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
+      matrix_count: ${{ steps.select.outputs.matrix_count }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -311,8 +314,11 @@ FUZZ_PLAN_JOB = r"""
             fi
           fi
           MATRIX=$(cat "$SELECTED")
-          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
-          echo "Fuzz target matrix: $MATRIX" | tee -a "$GITHUB_STEP_SUMMARY"
+          MATRIX_OBJECT=$(python3 -c 'import json,sys; print(json.dumps({"include": json.load(open(sys.argv[1]))}, separators=(",", ":")))' "$SELECTED")
+          MATRIX_COUNT=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$SELECTED")
+          echo "matrix=$MATRIX_OBJECT" >> "$GITHUB_OUTPUT"
+          echo "matrix_count=$MATRIX_COUNT" >> "$GITHUB_OUTPUT"
+          echo "Fuzz target matrix: $MATRIX_OBJECT" | tee -a "$GITHUB_STEP_SUMMARY"
 """
 
 

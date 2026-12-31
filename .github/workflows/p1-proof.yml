@@ -1279,8 +1279,7 @@ jobs:
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.fuzz-plan.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.fuzz-plan.outputs.matrix) }}
     env:
       TARGET: ${{ matrix.name }}
     steps:
@@ -1349,13 +1348,14 @@ jobs:
     steps:
       - env:
           MATRIX: ${{ needs.fuzz-plan.outputs.matrix }}
+          MATRIX_COUNT: ${{ needs.fuzz-plan.outputs.matrix_count }}
           RESULT: ${{ needs.fuzz-target.result }}
           SCOPE: ${{ needs.scope.result }}
         run: |
           test "$SCOPE" = success
           case "$RESULT" in
             success) echo "fuzz: every target of the matrix passed: $MATRIX" ;;
-            skipped) test "$MATRIX" = '[]' || { echo "the fuzz targets were needed ($MATRIX) and did not run"; exit 1; }
+            skipped) test "$MATRIX_COUNT" = 0 || { echo "the fuzz targets were needed ($MATRIX) and did not run"; exit 1; }
                      echo "fuzz: not run - no target is needed for this diff" ;;
             *) echo "a fuzz target failed ($RESULT)"; exit 1 ;;
           esac
@@ -1858,6 +1858,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
+      matrix_count: ${{ steps.select.outputs.matrix_count }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1909,8 +1910,11 @@ jobs:
             fi
           fi
           MATRIX=$(cat "$SELECTED")
-          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
-          echo "Fuzz target matrix: $MATRIX" | tee -a "$GITHUB_STEP_SUMMARY"
+          MATRIX_OBJECT=$(python3 -c 'import json,sys; print(json.dumps({"include": json.load(open(sys.argv[1]))}, separators=(",", ":")))' "$SELECTED")
+          MATRIX_COUNT=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$SELECTED")
+          echo "matrix=$MATRIX_OBJECT" >> "$GITHUB_OUTPUT"
+          echo "matrix_count=$MATRIX_COUNT" >> "$GITHUB_OUTPUT"
+          echo "Fuzz target matrix: $MATRIX_OBJECT" | tee -a "$GITHUB_STEP_SUMMARY"
 
   proof-compare:
     name: "proof / proof-compare"

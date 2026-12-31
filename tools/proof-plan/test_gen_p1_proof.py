@@ -118,15 +118,19 @@ class Generated(unittest.TestCase):
         self.assertIn("retaining the full existing language matrix", select)
         target = PROOF["jobs"]["fuzz-target"]
         self.assertIn("fuzz-plan", target["needs"])
-        self.assertIn("needs.fuzz-plan.outputs.matrix", target["strategy"]["matrix"]["include"])
+        self.assertEqual(target["strategy"]["matrix"], "${{ fromJSON(needs.fuzz-plan.outputs.matrix) }}")
         self.assertNotIn("if", target)
-        self.assertEqual(set(target["strategy"]["matrix"]), {"include"})
         self.assertIn("matrix.lang", target["name"])
         self.assertIn("matrix.name", target["name"])
         self.assertNotIn("matrix.target", str(target))
         aggregator = PROOF["jobs"]["fuzz"]
         self.assertIn("fuzz-plan", aggregator["needs"])
         self.assertEqual(aggregator["steps"][0]["env"]["MATRIX"], "${{ needs.fuzz-plan.outputs.matrix }}")
+        self.assertEqual(aggregator["steps"][0]["env"]["MATRIX_COUNT"], "${{ needs.fuzz-plan.outputs.matrix_count }}")
+        self.assertIn('"include": json.load', select)
+        self.assertIn('echo "matrix_count=$MATRIX_COUNT"', select)
+        aggregate_run = aggregator["steps"][0]["run"]
+        self.assertIn('test "$MATRIX_COUNT" = 0', aggregate_run)
 
     def test_quality_aggregate_allows_only_zero_count_diff_jobs_to_skip(self):
         quality = PROOF["jobs"]["quality"]
