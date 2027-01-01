@@ -124,9 +124,10 @@ def unit(lang, objects, hit):
 def catalogue(lang, tree):
     """[(mutant id, file, line)] of every mutant of a language, with the ids its executor knows."""
     if lang == "go":
-        doc = json.loads(run("go-mutants", "list", "--json", "--profile", "all", "--include", project.GO_INCLUDE, cwd=project.go_dir(tree)))
+        with project.mutation_root(tree) as where:
+            doc = json.loads(run("go-mutants", "list", "--json", "--profile", "all", "--include", project.GO_INCLUDE, cwd=where))
         rows = doc if isinstance(doc, list) else doc["mutants"]
-        return [(m["id"], project.GO_PREFIX + m["path"], m["line"]) for m in rows]
+        return [(m["id"], project.MUTANT_PREFIX + m["path"], m["line"]) for m in rows]
     sys.path.insert(0, os.path.join(os.environ["RELAY"], "scripts"))
     import object_queue_rust as oqr
 

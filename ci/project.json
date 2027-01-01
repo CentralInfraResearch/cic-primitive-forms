@@ -2,7 +2,12 @@
  "go": {
   "module": "go",
   "package": ".",
-  "pattern": "./..."
+  "pattern": "./...",
+  "may_skip": [
+   "^TestDump[A-Za-z0-9]*(Outcomes|ForTheEngineMeasurement)$",
+   "TheRealEngine"
+  ],
+  "root_module": true
  },
  "data_paths": [
   "testdata",
@@ -227,7 +232,7 @@
   {
    "id": "branchcov-qualification",
    "weight": 120,
-   "run": "(\nset -e\ncd tools/branchcov/go && go test -count=1 ./...\n)\n(\nset -e\ncd tools/branchcov/rust && cargo test --locked\n)\n(\nset -e\npython3 tools/branchcov/test_failclosed.py\n)\n(\nset -e\npython3 tools/branchcov/test_failclosed_rust.py\n)\n(\nset -e\npython3 tools/branchcov/qualify.py --llvm\n)",
+   "run": "rustup toolchain install nightly-2026-10-17 --profile minimal --component llvm-tools-preview\nexport RUSTUP_TOOLCHAIN=nightly-2026-10-17\ncargo install --locked cargo-llvm-cov --version 0.9.1\n(\nset -e\ncd tools/branchcov/go && go test -count=1 ./...\n)\n(\nset -e\ncd tools/branchcov/rust && cargo test --locked\n)\n(\nset -e\npython3 tools/branchcov/test_failclosed.py\n)\n(\nset -e\npython3 tools/branchcov/test_failclosed_rust.py\n)\n(\nset -e\npython3 tools/branchcov/qualify.py --llvm\n)",
    "paths": [
     "tools/branchcov/",
     "tools/coverage_gate.py",
@@ -237,7 +242,7 @@
   {
    "id": "c0-mutant-id",
    "weight": 30,
-   "run": "(\nset -e\ngo vet ./...\n)\n(\nset -e\ngo test -count=1 ./...\n)\n(\nset -e\ngo build ./...\n)",
+   "run": "cd tools/c0/mutid\n(\nset -e\ngo vet ./...\n)\n(\nset -e\ngo test -count=1 ./...\n)\n(\nset -e\ngo build ./...\n)",
    "paths": [
     "tools/c0/"
    ]
