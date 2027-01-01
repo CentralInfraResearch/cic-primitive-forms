@@ -10,16 +10,19 @@ SCHEMA = "cic-proof-plan/mutation-dag/v2"
 
 
 def canonical(doc):
+    """Return the canonical encoding used to seal the planner DAG."""
     return json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
 
 
 def load(path):
+    """Read one JSON artifact once and return its parsed document and raw digest."""
     with open(path, "rb") as stream:
         raw = stream.read()
     return json.loads(raw), hashlib.sha256(raw).hexdigest()
 
 
 def build(inventory_path, plan_path, commit):
+    """Build all-language test and source-object nodes from trusted plan inputs."""
     inventory, inventory_file_sha = load(inventory_path)
     plan, _plan_sha = load(plan_path)
     if inventory.get("schema") != oi.SCHEMA or inventory.get("commit") != commit or not commit:
@@ -105,6 +108,7 @@ def build(inventory_path, plan_path, commit):
 
 
 def main():
+    """Build the exact-commit DAG artifact consumed by Go and Rust adapters."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--inventory", required=True)
     ap.add_argument("--plan", required=True)

@@ -13,10 +13,12 @@ SCHEMA = "cic-proof-plan/source-object-inventory/v2"
 
 
 def canonical_bytes(doc):
+    """Encode a normalized inventory deterministically for its content digest."""
     return json.dumps(doc, sort_keys=True, separators=(",", ":")).encode()
 
 
 def normalize(go_graph, rust_graph, commit):
+    """Merge language-specific preprocessors into one exact-commit source-object set."""
     rows = []
     for language, graph in (("go", go_graph), ("rust", rust_graph)):
         if graph.get("schema") != "cic-lab/typeddeps/v2" or not isinstance(graph.get("nodes"), list):
@@ -52,6 +54,7 @@ def normalize(go_graph, rust_graph, commit):
 
 
 def rg_runner_key(ident):
+    """Translate SCIP test identities to executable Rust libtest names."""
     # Keep the language-specific SCIP -> libtest translation at the preprocessor boundary.
     rest, target = ident, "cic_primitive_forms"
     if rest.startswith("tests/"):
@@ -63,12 +66,14 @@ def rg_runner_key(ident):
 
 
 def write_json(path, doc):
+    """Write stable JSON consumed by the trusted Planner and later adapters."""
     with open(path, "w", encoding="utf-8") as stream:
         json.dump(doc, stream, sort_keys=True)
         stream.write("\n")
 
 
 def preprocess(repo, typeddeps, scipdeps, toolchain, commit, outdir):
+    """Run Go/Rust front ends and persist their graphs plus the common inventory."""
     os.makedirs(outdir, exist_ok=True)
     go = subprocess.run([os.path.abspath(typeddeps), os.path.join(repo, "go")], capture_output=True, text=True)
     if go.returncode:
@@ -83,6 +88,7 @@ def preprocess(repo, typeddeps, scipdeps, toolchain, commit, outdir):
 
 
 def main():
+    """Parse workflow inputs and emit the language-neutral current source inventory."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default=".")
     ap.add_argument("--typeddeps", required=True)
