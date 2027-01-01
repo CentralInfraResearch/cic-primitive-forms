@@ -6,6 +6,7 @@ trusted planner. Any uncertainty at execution time means the whole package.
 """
 import argparse
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -15,6 +16,44 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 SCHEMA = "cic-proof-plan/mutation-scope/v1"
 RUST_SCHEMA = "cic-proof-plan/rust-mutation-scope/v1"
+DAG_SCHEMA = "cic-proof-plan/mutation-dag/v2"
+
+
+def adapter_scope(document, language, expected_schema, expected_commit):
+    """Resolve one language adapter only through the shared, pinned DAG document."""
+    if document.get("schema") == DAG_SCHEMA:
+        if document.get("commit") != expected_commit or not expected_commit:
+            raise ValueError("mutation DAG is not bound to the exact tested commit")
+        sealed = dict(document)
+        recorded = sealed.pop("dag_sha256", None)
+        actual = hashlib.sha256(json.dumps(sealed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        if not recorded or recorded != actual:
+            raise ValueError("mutation DAG digest is missing or invalid")
+        adapter = document.get("languages", {}).get(language)
+        if not isinstance(adapter, dict):
+            raise ValueError("mutation DAG language adapter is missing")
+        if not isinstance(adapter.get("tests"), list) or not isinstance(adapter.get("objects"), list):
+            raise ValueError("mutation DAG language adapter is malformed")
+        if language == "go":
+            packages = {}
+            test_packages = adapter.get("test_packages", {})
+            for test in adapter["tests"]:
+                packages.setdefault(test_packages.get(test, ""),
+                                    {"tests": [], "objects": [], "opaque_tests": []})["tests"].append(test)
+            for test in adapter.get("opaque_tests", []):
+                packages.setdefault(test_packages.get(test, ""),
+                                    {"tests": [], "objects": [], "opaque_tests": []})["opaque_tests"].append(test)
+            for obj in adapter["objects"]:
+                package = obj.get("package", "")
+                packages.setdefault(package, {"tests": [], "objects": [], "opaque_tests": []})["objects"].append(obj)
+            return {"schema": expected_schema, "commit": expected_commit, "packages": packages}
+        return {"schema": expected_schema, "commit": expected_commit, "tests": adapter["tests"],
+                "objects": adapter["objects"], "opaque_tests": adapter.get("opaque_tests", [])}
+    # Older standalone scopes are accepted only by the explicit compatibility
+    # callers used by existing unit tests; CI passes the unified DAG artifact.
+    if document.get("schema") == expected_schema and document.get("commit") == expected_commit:
+        return document
+    raise ValueError("unknown or unpinned mutation DAG")
 
 
 def build(graph, plan, commit):
@@ -183,8 +222,7 @@ def rust_select(scope, mutant_name, expected_commit):
     """Return selected libtest names for a cargo-mutants item; None means run the whole test suite."""
     try:
         from shard_plan import parse_name, PlanError
-        if scope.get("schema") != RUST_SCHEMA or scope.get("commit") != expected_commit or not expected_commit:
-            raise ValueError("scope is not bound to the exact tested commit")
+        scope = adapter_scope(scope, "rust", RUST_SCHEMA, expected_commit)
         file, line, _col, _what = parse_name(mutant_name)
         hits = [o for o in scope["objects"] if o["file"] == file and o["line"] <= line <= o["end_line"]]
         if not hits:
@@ -220,10 +258,7 @@ def rust_select(scope, mutant_name, expected_commit):
 def select(scope, package_dir, rel_file, original, changed, expected_commit=None):
     """Return (mode, regex, reason), using full-package execution on uncertainty."""
     try:
-        if scope.get("schema") != SCHEMA:
-            raise ValueError("unknown scope schema")
-        if not expected_commit or scope.get("commit") != expected_commit:
-            raise ValueError("scope map is not bound to the exact tested commit")
+        scope = adapter_scope(scope, "go", SCHEMA, expected_commit)
         package = scope["packages"][package_dir]
         ranges = changed_old_ranges(original, changed)
         if not ranges:

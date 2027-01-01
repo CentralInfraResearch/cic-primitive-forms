@@ -109,7 +109,7 @@ OLD = {
 }
 
 NEW = {
-    "needs": "    needs: [scope, plan, proof-mutplan]\n",
+    "needs": "    needs: [scope, plan, proof-mutplan, proof-plan]\n",
     # the old condition, but not skipped when the prediction job failed or was skipped (then every mutant runs); the plan is still required
     "if": "    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.scope.outputs.mode == 'full' && needs.scope.outputs.engine == 'classic' }}\n",
     "verify": OLD["verify"] + r"""      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0

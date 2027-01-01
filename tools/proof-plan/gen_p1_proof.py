@@ -14,17 +14,16 @@ not copied by hand, so that its shared jobs cannot drift from p1. It replaces th
 * the jobs `rust` and `go` wait for `proof-plan`, fetch its plan and run their test step through `select_tests.py run` (step 4): the command of p1, minus
   only tests whose earlier result may stand under an authorized plan (evidence and planner from main). An absent or failed plan runs the full p1 test command;
 * the job `proof-compare` is added (step 5): after every other job, on manual dual runs it compares conclusions with p1 on the same commit; it is skipped on PRs;
-* the job `proof-mutplan` is added (step 6, gen_mutation.py): it predicts, from the last nightly FULL on main, which Rust mutant verdicts may stand
-  (mutplan.py) on every run, and writes them out as carried verdicts only when it runs on main; `quality-mutation-rust` leaves the carried mutants
-  out of its run (`-E`) and puts their earlier outcomes into its report (mutcarry.py), which the gate reads as before. That shard only runs in a
-  classic FULL (the nightly, a run by hand), never in a pull request, where mutants are measured by cargo-gamma;
+* the job `proof-mutplan` is added (gen_mutation.py): it predicts, from the last nightly FULL on main, which Rust mutant verdicts may stand.
+  Full runs use the complete classic Go and Rust mutant populations; both mutation adapters consume the same exact-commit object inventory/DAG,
+  and missing or untrusted data falls back to the full suite;
 * the job `proof-finish` is added (step 7): the second phase of the planner, after the test jobs: it compares the decisions with what those jobs
   observed in their own runs (select_tests.py --observed-out), traces the reads of the tests that ran, and writes the evidence. The planner does not run the tests again;
 * the job `proof-plan` is added (step 2), now only the first phase (decide): the planner of proof-plan.yml, called as a reusable workflow. Nothing waits for it and it is not in
   the `needs` of `quality`: it reports, it decides nothing yet.
 
 Each substitution must match exactly once, otherwise the generator stops: a change in p1.yml that the generator does not understand is an
-error, not a silently wrong copy. The job graph (ids, needs, if) is untouched, which the test checks.
+error, not a silently wrong copy. Job IDs stay aligned with p1; the test checks the explicit planner and mutation dependency changes.
 """
 import os
 import re
@@ -186,8 +185,8 @@ def wire_mutation_scope(text):
     a, b = job_block(text, "diff-mutation-go")
     block = text[a:b]
     block = once(block, "    needs: [scope, diff-plan]\n", "    needs: [scope, diff-plan, proof-plan]\n")
-    block = once(block, "    if: ${{ needs.scope.outputs.mode == 'diff' || needs.scope.outputs.engine == 'fast' }}\n",
-                 "    if: ${{ !cancelled() && (needs.scope.outputs.mode == 'diff' || needs.scope.outputs.engine == 'fast') }}\n")
+    # This job is the diff-only adapter. Full populations use the complete
+    # classic jobs, whose test selection is driven by the same Planner DAG.
     checkout = "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n"
     download = checkout + """      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         continue-on-error: true   # no trusted map means full package tests
@@ -197,7 +196,7 @@ def wire_mutation_scope(text):
 """
     block = once(block, checkout, download)
     marker = "            export CIC_MUTATION_SHARD=\"${{ matrix.shard }}/$GO_N\" CIC_MUTATION_LEDGER=\"$Q/out/ledger\" CIC_DIFF_LINES=\"$RUNNER_TEMP/scope/diff-lines.json\" CIC_REPO_ROOT=\"$GITHUB_WORKSPACE\"\n"
-    replacement = marker + "            export CIC_MUTATION_SCOPE_FILE=\"$RUNNER_TEMP/proof/mutation-scope.json\" CIC_MUTATION_SCOPE_SHA=\"${{ github.sha }}\"\n"
+    replacement = marker + "            export CIC_MUTATION_SCOPE_FILE=\"$RUNNER_TEMP/proof/mutation-dag.json\" CIC_MUTATION_SCOPE_SHA=\"${{ github.sha }}\"\n"
     block = once(block, marker, replacement)
     return text[:a] + block + text[b:]
 
@@ -220,13 +219,60 @@ def wire_rust_mutation_scope(text):
             cp "$Q/mut-rust/mutants.out/outcomes.json" "$Q/out/outcomes.json"
 '''
     new = '''            (ulimit -v 6291456; python3 tools/proof-plan/rust_mutation_groups.py run \\
-              --scope "$RUNNER_TEMP/proof/rust-mutation-scope.json" --names "$Q/names.json" \\
+              --scope "$RUNNER_TEMP/proof/mutation-dag.json" --names "$Q/names.json" \\
               --patch "$RUNNER_TEMP/scope/rust.patch" --commit "${{ github.sha }}" --crate "$GITHUB_WORKSPACE/rust" \\
               --toolchain "$RUST_TOOLCHAIN" --outdir "$Q/mut-rust" --timeout 120)
             cp "$Q/mut-rust/outcomes.json" "$Q/out/outcomes.json"
 '''
     block = once(block, old, new)
     return text[:a] + block + text[b:]
+
+
+def wire_full_mutation_dag(text):
+    """Route the full PR mutation population through the shared Planner DAG.
+
+    The listing/sharding population remains cargo-mutants + go-mutesting. The
+    DAG controls tests per mutant; missing or stale scopes fall back to each
+    language's complete suite. Fast engines are deliberately not the PR gate.
+    """
+    # Go's executor selects the exact test closure from the unified DAG. Any
+    # missing artifact, unknown object, or stale commit retains full-package.
+    a, b = job_block(text, "quality-mutation-go")
+    block = text[a:b]
+    block = once(block, "    needs: [scope, plan]\n", "    needs: [scope, plan, proof-plan]\n")
+    checkout = "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n"
+    block = once(block, checkout, checkout + DOWNLOAD)
+    marker = '          export CIC_MUTATION_SHARD="${{ matrix.shard }}/$GO_N" CIC_MUTATION_LEDGER="$RUNNER_TEMP/q/ledger"\n'
+    replacement = marker + '          export CIC_MUTATION_SCOPE_FILE="$RUNNER_TEMP/proof/mutation-dag.json" CIC_MUTATION_SCOPE_SHA="${{ github.sha }}" CIC_REPO_ROOT="$GITHUB_WORKSPACE"\n'
+    block = once(block, marker, replacement)
+    text = text[:a] + block + text[b:]
+
+    # Rust uses cargo-mutants only to list and shard the complete population;
+    # each shard is executed by groups sharing the DAG-proven test closure.
+    a, b = job_block(text, "quality-mutation-rust")
+    block = text[a:b]
+    checkout = "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0\n"
+    block = once(block, checkout, checkout + DOWNLOAD)
+    old_run = gen_mutation.NEW["run"]
+    new_run = r'''          EXARGS=(); [ -s "$RUNNER_TEMP/q/ex.txt" ] && EXARGS=(-E "$(cat "$RUNNER_TEMP/q/ex.txt")")
+          NAMES="$RUNNER_TEMP/q/names.json"
+          [ ! -s "$RUNNER_TEMP/q/rest.json" ] || NAMES="$RUNNER_TEMP/q/rest.json"
+          mkdir -p "$RUNNER_TEMP/q/mut-rust"
+          COUNT=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$NAMES")
+          if [ "$COUNT" -eq 0 ]; then
+            echo '{"caught":0,"missed":0,"timeout":0,"unviable":0,"success":0,"total_mutants":0,"outcomes":[]}' > "$RUNNER_TEMP/q/mut-rust/outcomes.json"
+          else
+            (ulimit -v 6291456; python3 tools/proof-plan/rust_mutation_groups.py run \
+              --scope "$RUNNER_TEMP/proof/mutation-dag.json" --names "$NAMES" --patch "" \
+              --commit "${{ github.sha }}" --crate "$GITHUB_WORKSPACE/rust" --toolchain "$RUST_TOOLCHAIN" \
+              --outdir "$RUNNER_TEMP/q/mut-rust" --timeout 120)
+          fi
+          mkdir -p "$RUNNER_TEMP/q/mut-rust/mutants.out"
+          cp "$RUNNER_TEMP/q/mut-rust/outcomes.json" "$RUNNER_TEMP/q/mut-rust/mutants.out/outcomes.json"
+'''
+    block = once(block, old_run, new_run)
+    text = text[:a] + block + text[b:]
+    return text
 
 
 def wire_fuzz_scope(text):
@@ -419,7 +465,9 @@ def generate(src_text):
         raise Unsupported("workflow trigger block not found exactly once")
     t = once(t, "      caller: p1\n", "      caller: p1-proof\n")
     t = once(t, "      workflows: p1.yml,corpus.yml\n", "      workflows: p1-proof.yml,corpus.yml\n")
-    t = prefix_job_names(gen_mutation.wire(wire_fuzz_scope(wire_rust_mutation_scope(wire_mutation_scope(wire_tests(t)))), job_block, Unsupported))
+    t = gen_mutation.wire(wire_fuzz_scope(wire_rust_mutation_scope(wire_mutation_scope(wire_tests(t)))), job_block, Unsupported)
+    t = wire_full_mutation_dag(t)
+    t = prefix_job_names(t)
     ids = re.findall(r"^  ([A-Za-z0-9_-]+):\s*$", t[t.index("\njobs:"):], re.M)
     return t.rstrip("\n") + "\n" + PLANNER_JOB + gen_mutation.MUTPLAN_JOB + FUZZ_PLAN_JOB + COMPARE_JOB % ", ".join(ids + ["proof-plan", "proof-finish", "proof-mutplan", "fuzz-plan"])
 

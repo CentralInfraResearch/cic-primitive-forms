@@ -38,9 +38,12 @@ Both maps are bound to the exact tested commit and emitted only when the planner
 qualification, and the graph is acceptable. The Rust path first runs the full unmutated test baseline, then uses cargo-mutants' documented
 baseline-skip mode for each group; it aggregates the per-group outcomes only after verifying that every shard mutant appears exactly once.
 
-This changes only the test command used to score diff mutants in the PR path. It does not change the mutant census, shard ownership, timeout,
-verdict ledger, quality threshold, the full Go/Rust mutation runs, or the fast full-suite engines. Rust test filters use libtest substring skips,
-so the scope builder refuses narrowing when it cannot prove that the exclusions leave every selected test intact.
+The language front ends preprocess Go and Rust source objects before DAG planning. `object_inventory.py` combines their exact-commit object and
+test inventories; `mutation_dag.py` builds one sealed DAG from that input. Full PR runs use complete `go-mutesting` and `cargo-mutants` populations,
+and the Go/Rust adapters choose tests from this shared DAG. Missing, stale, unqualified, incomplete, or ambiguous mappings fall back to the full
+test suite for that adapter. Rust test filters use libtest substring skips, so the scope builder refuses narrowing when it cannot prove that the
+exclusions leave every selected test intact. Python is explicitly unavailable until a Python object preprocessor is added; it is not represented as
+an empty test set.
 
 ## Object-scoped PR fuzz targets
 
@@ -51,8 +54,8 @@ corpus changes retain every target in both languages. Local Rust modules and unk
 selected. A missing, stale, unqualified, incomplete, or ambiguous map falls back to the full language matrix emitted by `fuzz_matrix.py`.
 The refinement only removes entries already present in that coarse matrix, so it cannot add a language that the existing policy did not select.
 
-This changes only PR target selection. Full/manual runs keep the full matrix, light main pushes keep no fuzz jobs, and the standalone/full P1
-workflow is unchanged. The mapping is tied to the exact tested commit and is included in the proof-plan artifact for review.
+This changes only PR target selection. Full/manual runs keep the full matrix, light main pushes keep no fuzz jobs. The fuzz mapping is tied to the
+exact tested commit and is included in the proof-plan artifact for review.
 
 ## Raw dependency graph cache
 

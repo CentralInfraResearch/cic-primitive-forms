@@ -38,10 +38,6 @@ env:
   # The Rust toolchain of the whole gate, pinned (#94): a new stable release must not turn `clippy -D warnings` red without a change of
   # the code. Raise it on purpose, in a pull request of its own; the cached tools are keyed by the compiler that built them.
   RUST_TOOLCHAIN: "1.99.1"
-  # The pull request's full run measures with cargo-gamma and go-mutants (docs/FAST-FULL.md); the nightly FULL keeps cargo-mutants and go-mutesting.
-  # cargo-gamma runs every mutator family except the three that took 70% of a whole-tree run and found no survivor in it (literal, stmt, loop): the code
-  # that exists is covered for them, and the diff mode still runs every family on the code a pull request changes.
-  GAMMA_MUTATORS: "all,!literal,!stmt,!loop"
 jobs:
   inherit:
     name: "proof / inherit"
@@ -391,10 +387,8 @@ jobs:
             echo "mode=$mode (event: $EVENT)" > "$S/report.txt"
           fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
-          # who measures the mutants of a full run: the pull request's full run uses the fast tools (cargo-gamma, go-mutants), everything else
-          # (the nightly FULL, a run by hand, the FULL after a change of this workflow) the full set of the classic ones (docs/FAST-FULL.md)
+          # Every full run uses the complete classic mutation population.
           engine=classic
-          [ "$mode" = full ] && [ "$EVENT" = pull_request ] && engine=fast
           echo "engine=$engine" >> "$GITHUB_OUTPUT"
           # the seeded defects (tools/seeded_defects.py --shard K/N): a full run cuts them into shards, because one serial job took 33 minutes of the 40 it is allowed and
           # every pull request that adds defects makes it longer; a diff runs only the defects of the files it changes, in one. The list of shards and their count are
@@ -514,7 +508,7 @@ jobs:
 
   quality-mutation-rust:
     name: "proof / quality-mutation-rust"
-    needs: [scope, plan, proof-mutplan]
+    needs: [scope, plan, proof-mutplan, proof-plan]
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.scope.outputs.mode == 'full' && needs.scope.outputs.engine == 'classic' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -526,6 +520,11 @@ jobs:
       RUST_SHARDS: ${{ needs.plan.outputs.rust_n }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true   # no plan: the test step runs the command of p1
+        with:
+          name: proof-plan-data
+          path: ${{ runner.temp }}/proof
       - uses: ./.github/actions/upstream-pinned
       - name: Rust toolchain
         run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
@@ -571,7 +570,20 @@ jobs:
           # The cap is the one of the diff shards (diff-mutation-rust): a mutant that moves the reader backwards can grow memory until the runner kills the whole job
           # ("The operation was canceled", no verdict; FULL 40841623917, shards 10 and 11); under the cap the allocation fails and the mutant is caught.
           EXARGS=(); [ -s "$RUNNER_TEMP/q/ex.txt" ] && EXARGS=(-E "$(cat "$RUNNER_TEMP/q/ex.txt")")
-          (ulimit -v 6291456; cd rust && CIC_FORMS_ROOT="$GITHUB_WORKSPACE" cargo +"$RUST_TOOLCHAIN" mutants -F "$(cat "$RUNNER_TEMP/q/re.txt")" "${EXARGS[@]}" --output "$RUNNER_TEMP/q/mut-rust" --jobs 1 --timeout 120 -- --tests) || true
+          NAMES="$RUNNER_TEMP/q/names.json"
+          [ ! -s "$RUNNER_TEMP/q/rest.json" ] || NAMES="$RUNNER_TEMP/q/rest.json"
+          mkdir -p "$RUNNER_TEMP/q/mut-rust"
+          COUNT=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$NAMES")
+          if [ "$COUNT" -eq 0 ]; then
+            echo '{"caught":0,"missed":0,"timeout":0,"unviable":0,"success":0,"total_mutants":0,"outcomes":[]}' > "$RUNNER_TEMP/q/mut-rust/outcomes.json"
+          else
+            (ulimit -v 6291456; python3 tools/proof-plan/rust_mutation_groups.py run \
+              --scope "$RUNNER_TEMP/proof/mutation-dag.json" --names "$NAMES" --patch "" \
+              --commit "${{ github.sha }}" --crate "$GITHUB_WORKSPACE/rust" --toolchain "$RUST_TOOLCHAIN" \
+              --outdir "$RUNNER_TEMP/q/mut-rust" --timeout 120)
+          fi
+          mkdir -p "$RUNNER_TEMP/q/mut-rust/mutants.out"
+          cp "$RUNNER_TEMP/q/mut-rust/outcomes.json" "$RUNNER_TEMP/q/mut-rust/mutants.out/outcomes.json"
       - name: The report of the shard holds the carried verdicts too
         run: |
           O="$RUNNER_TEMP/q/mut-rust/mutants.out/outcomes.json"; C="$RUNNER_TEMP/carried/carried.json"
@@ -607,7 +619,7 @@ jobs:
 
   quality-mutation-go:
     name: "proof / quality-mutation-go"
-    needs: [scope, plan]
+    needs: [scope, plan, proof-plan]
     if: ${{ needs.scope.outputs.mode == 'full' && needs.scope.outputs.engine == 'classic' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -617,6 +629,11 @@ jobs:
         shard: ${{ fromJSON(needs.plan.outputs.go_shards) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true   # no plan: the test step runs the command of p1
+        with:
+          name: proof-plan-data
+          path: ${{ runner.temp }}/proof
       - uses: ./.github/actions/upstream-pinned
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
@@ -634,6 +651,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/q"
           export CIC_MUTATION_SHARD="${{ matrix.shard }}/$GO_N" CIC_MUTATION_LEDGER="$RUNNER_TEMP/q/ledger"
+          export CIC_MUTATION_SCOPE_FILE="$RUNNER_TEMP/proof/mutation-dag.json" CIC_MUTATION_SCOPE_SHA="${{ github.sha }}" CIC_REPO_ROOT="$GITHUB_WORKSPACE"
           : > "$CIC_MUTATION_LEDGER"
           (cd go && go-mutesting --exec "$GITHUB_WORKSPACE/tools/mutation_shard_exec.sh" ./... > "$RUNNER_TEMP/q/mut-go.txt") || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -662,7 +680,7 @@ jobs:
   diff-plan:
     name: "proof / diff-plan"
     needs: scope
-    if: ${{ needs.scope.outputs.mode == 'diff' || needs.scope.outputs.engine == 'fast' }}
+    if: ${{ needs.scope.outputs.mode == 'diff' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -743,7 +761,7 @@ jobs:
   diff-mutation-rust:
     name: "proof / diff-mutation-rust"
     needs: [scope, diff-plan, proof-plan]
-    if: ${{ needs.scope.outputs.mode == 'diff' || needs.scope.outputs.engine == 'fast' }}
+    if: ${{ needs.scope.outputs.mode == 'diff' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -795,7 +813,7 @@ jobs:
             # A mutant that moves the reader backwards can grow memory until the runner kills the whole job ("The operation was canceled", no verdict): the cap turns
             # that into a failed allocation, so the mutant is caught and the shard ends. 6 GB of address space is what the build and the tests of the whole diff need (measured locally).
             (ulimit -v 6291456; python3 tools/proof-plan/rust_mutation_groups.py run \
-              --scope "$RUNNER_TEMP/proof/rust-mutation-scope.json" --names "$Q/names.json" \
+              --scope "$RUNNER_TEMP/proof/mutation-dag.json" --names "$Q/names.json" \
               --patch "$RUNNER_TEMP/scope/rust.patch" --commit "${{ github.sha }}" --crate "$GITHUB_WORKSPACE/rust" \
               --toolchain "$RUST_TOOLCHAIN" --outdir "$Q/mut-rust" --timeout 120)
             cp "$Q/mut-rust/outcomes.json" "$Q/out/outcomes.json"
@@ -816,7 +834,7 @@ jobs:
   diff-mutation-go:
     name: "proof / diff-mutation-go"
     needs: [scope, diff-plan, proof-plan]
-    if: ${{ !cancelled() && (needs.scope.outputs.mode == 'diff' || needs.scope.outputs.engine == 'fast') }}
+    if: ${{ needs.scope.outputs.mode == 'diff' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:
@@ -861,7 +879,7 @@ jobs:
           echo "Go files in the diff: ${files:-none}"
           if [ -n "$files" ]; then
             export CIC_MUTATION_SHARD="${{ matrix.shard }}/$GO_N" CIC_MUTATION_LEDGER="$Q/out/ledger" CIC_DIFF_LINES="$RUNNER_TEMP/scope/diff-lines.json" CIC_REPO_ROOT="$GITHUB_WORKSPACE"
-            export CIC_MUTATION_SCOPE_FILE="$RUNNER_TEMP/proof/mutation-scope.json" CIC_MUTATION_SCOPE_SHA="${{ github.sha }}"
+            export CIC_MUTATION_SCOPE_FILE="$RUNNER_TEMP/proof/mutation-dag.json" CIC_MUTATION_SCOPE_SHA="${{ github.sha }}"
             (cd go && go-mutesting --exec "$GITHUB_WORKSPACE/tools/mutation_diff_exec.sh" $files > "$Q/mut-go.txt") || true
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -876,7 +894,7 @@ jobs:
   diff-gamma:
     name: "proof / diff-gamma"
     needs: scope
-    if: ${{ needs.scope.outputs.mode == 'diff' || needs.scope.outputs.engine == 'fast' }}
+    if: ${{ needs.scope.outputs.mode == 'diff' }}
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -932,144 +950,6 @@ jobs:
           path: ${{ runner.temp }}/diffgamma/gamma-report.json
           if-no-files-found: ignore
 
-  # ---- the pull request's full run: cargo-gamma and go-mutants (docs/FAST-FULL.md) --------------------------------------------------------------
-  # Both tools build the mutants once and switch them per test process, and both shard by the content of the mutant, so a shard is the same slice on every run.
-  # The gate (tools/quality_gate.py, --gamma-reports and --gomutants-reports) wants every listed mutant measured by exactly one shard, as for the classic tools.
-  # Only a pull request in full mode runs these; the nightly FULL and a run by hand take the classic jobs above.
-  fast-list:
-    name: "proof / fast-list"
-    # Finish diff mutation jobs before starting full-population shards, keeping the run-wide ceiling exact.
-    needs: [scope, diff-plan, diff-mutation-rust, diff-mutation-go, diff-gamma]
-    if: ${{ always() && !cancelled() && needs.scope.outputs.engine == 'fast' }}
-    outputs:
-      rust_n: ${{ steps.plan.outputs.rust_n }}
-      rust_shards: ${{ steps.plan.outputs.rust_shards }}
-      go_n: ${{ steps.plan.outputs.go_n }}
-      go_shards: ${{ steps.plan.outputs.go_shards }}
-      total_shards: ${{ steps.plan.outputs.total_shards }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Rust toolchain
-        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-      - name: Tool, cargo-gamma (pinned)
-        uses: ./.github/actions/cached-tool
-        with:
-          kind: cargo
-          name: cargo-gamma
-          spec: cargo-gamma@0.3.0
-      - name: The mutants there are
-        run: |
-          mkdir -p "$RUNNER_TEMP/fast"
-          (cd rust && cargo +"$RUST_TOOLCHAIN" gamma list mutants --mutators "$GAMMA_MUTATORS" --json) > "$RUNNER_TEMP/fast/gamma-listed.json"
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version: "1.27.2"
-          cache-dependency-path: go/go.sum
-      - name: Tool, go-mutants (pinned)
-        uses: ./.github/actions/cached-tool
-        with:
-          kind: go
-          name: go-mutants
-          spec: github.com/P4suta/go-mutants/cmd/go-mutants@v0.0.0-20261021125843-e9c9682eed15
-      - name: The Go mutants there are
-        run: |
-          go work init ./go
-          go-mutants list --profile all --json > "$RUNNER_TEMP/fast/go-listed.json"
-      - id: plan
-        run: |
-          rust=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))))' "$RUNNER_TEMP/fast/gamma-listed.json")
-          go=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["mutants"]))' "$RUNNER_TEMP/fast/go-listed.json")
-          test "$rust" -gt 0 && test "$go" -gt 0
-          python3 tools/shard_count.py --combined --rust-mutants "$rust" --go-mutants "$go" --github-output "$GITHUB_OUTPUT"
-          echo "fast mutation shards: Rust=$rust, Go=$go, total=$(grep '^total_shards=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)/19"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: fast-mutants-listed
-          path: |
-            ${{ runner.temp }}/fast/gamma-listed.json
-            ${{ runner.temp }}/fast/go-listed.json
-          if-no-files-found: error
-
-  fast-mutation-rust:
-    name: "proof / fast-mutation-rust"
-    needs: [scope, fast-list]
-    # The fast-list job is deliberately downstream of diff jobs that can be skipped when their
-    # language has no changed mutants. Override the implicit success() check so that those
-    # expected skips do not suppress this independent full-population measurement.
-    if: ${{ !cancelled() && needs.scope.outputs.engine == 'fast' && needs.fast-list.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(needs.fast-list.outputs.rust_shards) }}
-    env:
-      GAMMA_SHARDS: ${{ needs.fast-list.outputs.rust_n }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: ./.github/actions/upstream-pinned
-      - name: Rust toolchain
-        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
-      - name: Tool, cargo-gamma (pinned)
-        uses: ./.github/actions/cached-tool
-        with:
-          kind: cargo
-          name: cargo-gamma
-          spec: cargo-gamma@0.3.0
-      - name: Mutation, Rust (cargo-gamma), one shard
-        run: |
-          # A run that cannot measure (the unmutated suite is red) exits non-zero and writes no report; survivors do not change the exit status, the gate decides.
-          mkdir -p "$RUNNER_TEMP/fast"
-          (cd rust && CIC_FORMS_ROOT="$GITHUB_WORKSPACE" cargo +"$RUST_TOOLCHAIN" gamma run --mutators "$GAMMA_MUTATORS" \
-            --shard-count "$GAMMA_SHARDS" --shard-index ${{ matrix.shard }} --jobs 4 --artifact-dir "$RUNNER_TEMP/fast/gamma")
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: gamma-report-${{ matrix.shard }}
-          path: ${{ runner.temp }}/fast/gamma/gamma-report.json
-          if-no-files-found: error
-
-  fast-mutation-go:
-    name: "proof / fast-mutation-go"
-    needs: [scope, fast-list]
-    # See fast-mutation-rust: an expected skipped diff shard must not suppress the full run.
-    if: ${{ !cancelled() && needs.scope.outputs.engine == 'fast' && needs.fast-list.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(needs.fast-list.outputs.go_shards) }}
-    env:
-      GOMUTANTS_SHARDS: ${{ needs.fast-list.outputs.go_n }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: ./.github/actions/upstream-pinned
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version: "1.27.2"
-          cache-dependency-path: go/go.sum
-      - name: Tool, go-mutants (pinned)
-        uses: ./.github/actions/cached-tool
-        with:
-          kind: go
-          name: go-mutants
-          spec: github.com/P4suta/go-mutants/cmd/go-mutants@v0.0.0-20261021125843-e9c9682eed15
-      - name: Mutation, Go (go-mutants), one shard
-        run: |
-          # The tests read ../corpus and ../testdata, so the snapshot go-mutants copies must be the repository root: a workspace file at the root names the module.
-          go work init ./go
-          SHARD=$(( ${{ matrix.shard }} + 1 ))
-          go-mutants run --profile all --shard "$SHARD/$GOMUTANTS_SHARDS" --jobs 4 --report json
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: gomutants-report-${{ matrix.shard }}
-          path: reports/mutation/mutation.json
-          if-no-files-found: error
-
-  # The nightly FULL measures with the classic tools (the quality jobs above). Beside them, cargo-gamma runs with every mutator family, as a SHADOW: it gates
-  # nothing and its failure is not the FULL's, but its reports are kept, so that the families left out of the pull request's full run keep being counted.
   shadow-gamma:
     name: "proof / shadow-gamma"
     needs: scope
@@ -1105,7 +985,7 @@ jobs:
 
   quality:
     name: "proof / quality"
-    needs: [scope, plan, quality-lines, quality-mutation-rust, quality-mutation-go, diff-plan, diff-mutation-rust, diff-mutation-go, fast-list, fast-mutation-rust, fast-mutation-go]
+    needs: [scope, plan, quality-lines, quality-mutation-rust, quality-mutation-go, diff-plan, diff-mutation-rust, diff-mutation-go]
     # Also when a shard job failed: the gate then finds its report missing and is red. A skipped job would
     # count as passed. Not on a push to main (`light`): the mutation is measured by the nightly FULL.
     if: ${{ always() && needs.scope.outputs.mode != 'light' }}
@@ -1125,10 +1005,6 @@ jobs:
           FULL_GO: ${{ needs.quality-mutation-go.result }}
           DIFF_RUST: ${{ needs.diff-mutation-rust.result }}
           DIFF_GO: ${{ needs.diff-mutation-go.result }}
-          ENGINE: ${{ needs.scope.outputs.engine }}
-          FAST_LIST: ${{ needs.fast-list.result }}
-          FAST_RUST: ${{ needs.fast-mutation-rust.result }}
-          FAST_GO: ${{ needs.fast-mutation-go.result }}
         run: |
           diff_result() {
             local count=$1 result=$2 language=$3
@@ -1145,17 +1021,10 @@ jobs:
           # ones of the mode that was chosen must have succeeded, and the other mode's must not have run at all
           test "$SCOPE" = success
           test "$LINES" = success
-          # the pull request's full run is measured by the fast jobs and only by them; the classic full, and the diff, must not have run those
-          fast_ran() { test "$FAST_LIST" = success && test "$FAST_RUST" = success && test "$FAST_GO" = success; }
-          fast_not() { test "$FAST_LIST" = skipped && test "$FAST_RUST" = skipped && test "$FAST_GO" = skipped; }
           case "$MODE" in
             full)
-              if [ "$ENGINE" = fast ]; then
-                fast_ran && test "$PLAN" = skipped && test "$FULL_RUST" = skipped && test "$FULL_GO" = skipped && test "$DIFF_PLAN" = success && diff_result "$DIFF_RUST_N" "$DIFF_RUST" Rust && diff_result "$DIFF_GO_N" "$DIFF_GO" Go
-              else
-                fast_not && test "$PLAN" = success && test "$FULL_RUST" = success && test "$FULL_GO" = success && test "$DIFF_PLAN" = skipped && test "$DIFF_RUST" = skipped && test "$DIFF_GO" = skipped
-              fi ;;
-            diff) fast_not && test "$PLAN" = skipped && test "$DIFF_PLAN" = success && diff_result "$DIFF_RUST_N" "$DIFF_RUST" Rust && diff_result "$DIFF_GO_N" "$DIFF_GO" Go && test "$FULL_RUST" = skipped && test "$FULL_GO" = skipped ;;
+              test "$PLAN" = success && test "$FULL_RUST" = success && test "$FULL_GO" = success && test "$DIFF_PLAN" = skipped && test "$DIFF_RUST" = skipped && test "$DIFF_GO" = skipped ;;
+            diff) test "$PLAN" = skipped && test "$DIFF_PLAN" = success && diff_result "$DIFF_RUST_N" "$DIFF_RUST" Rust && diff_result "$DIFF_GO_N" "$DIFF_GO" Go && test "$FULL_RUST" = skipped && test "$FULL_GO" = skipped ;;
             *) echo "unknown mode '$MODE'"; false ;;
           esac
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1206,10 +1075,9 @@ jobs:
           name: quality-listed
           path: ${{ runner.temp }}/q/rust-listed.json
           if-no-files-found: warn
-      # In a diff, and in the pull request's full run too: the classic tools measure the lines the pull request changes, so that the evidence on changed code at merge
-      # time is the one it always was; only the whole-tree measurement moves to the fast tools (docs/FAST-FULL.md).
+      # Diff mutation jobs run only for diff mode. Every full run uses the complete classic population.
       - name: Gate, the diff (docs/DELTA-DIFF-GATE.md, section 2)
-        if: ${{ needs.scope.outputs.mode == 'diff' || needs.scope.outputs.engine == 'fast' }}
+        if: ${{ needs.scope.outputs.mode == 'diff' }}
         env:
           GO_MUTANTS: ${{ needs.diff-plan.outputs.go_mutants }}
         run: |
@@ -1226,26 +1094,13 @@ jobs:
           python3 tools/quality_gate.py check --rust-lines "$Q/in/lines/rust-lines.json" --go-lines "$Q/in/lines/go-lines.out" \
             --rust-mutants "$Q"/in/rust-mutants-*/outcomes.json --rust-listed "$Q/rust-listed.json" \
             --go-ledgers "$Q"/in/go-ledger-*/ledger --go-expected "$GO_MUTANTS"
-      - name: Gate, the pull request's full run (cargo-gamma and go-mutants, docs/FAST-FULL.md)
-        if: ${{ needs.scope.outputs.mode == 'full' && needs.scope.outputs.engine == 'fast' }}
-        run: |
-          Q="$RUNNER_TEMP/q"
-          python3 tools/quality_gate.py check --rust-lines "$Q/in/lines/rust-lines.json" --go-lines "$Q/in/lines/go-lines.out" \
-            --gamma-reports "$Q"/in/gamma-report-*/gamma-report.json --gamma-listed "$Q/in/fast-gamma-listed/gamma-listed.json" \
-            --gomutants-reports "$Q"/in/gomutants-report-*/mutation.json
-      # A gate that cannot fail proves nothing. With the tests weakened, the same gate is red.
       - name: Seeded proof, weakened tests turn the line coverage red
         if: ${{ needs.scope.outputs.mode == 'full' }}
         run: |
           Q="$RUNNER_TEMP/q"
           (cd rust && CIC_FORMS_ROOT="$GITHUB_WORKSPACE" cargo +"$RUST_TOOLCHAIN" llvm-cov --locked --json --summary-only --output-path "$Q/rust-lines-weak.json" --test subset)
           (cd go && go test -count=1 -covermode=set -coverprofile="$Q/go-lines-weak.out" -run '^TestParseReadsTheSupportedSubset$' ./...)
-          if [ "${{ needs.scope.outputs.engine }}" = fast ]; then
-            MUT=(--gamma-reports "$Q"/in/gamma-report-*/gamma-report.json --gamma-listed "$Q/in/fast-gamma-listed/gamma-listed.json" \
-                 --gomutants-reports "$Q"/in/gomutants-report-*/mutation.json)
-          else
-            MUT=(--rust-mutants "$Q"/in/rust-mutants-*/outcomes.json --rust-listed "$Q/rust-listed.json" --go-ledgers "$Q"/in/go-ledger-*/ledger)
-          fi
+          MUT=(--rust-mutants "$Q"/in/rust-mutants-*/outcomes.json --rust-listed "$Q/rust-listed.json" --go-ledgers "$Q"/in/go-ledger-*/ledger)
           set +e
           OUT=$(python3 tools/quality_gate.py check --rust-lines "$Q/rust-lines-weak.json" --go-lines "$Q/go-lines-weak.out" "${MUT[@]}")
           RC=$?
@@ -1253,43 +1108,6 @@ jobs:
           test "$RC" -eq 1
           echo "$OUT" | grep -q "FAIL rust line coverage .*BELOW_THRESHOLD"
           echo "$OUT" | grep -q "FAIL go statement coverage .*BELOW_THRESHOLD"
-      - name: Tool, cargo-gamma (pinned)
-        if: ${{ needs.scope.outputs.engine == 'fast' }}
-        uses: ./.github/actions/cached-tool
-        with:
-          kind: cargo
-          name: cargo-gamma
-          spec: cargo-gamma@0.3.0
-      - name: Tool, go-mutants (pinned)
-        if: ${{ needs.scope.outputs.engine == 'fast' }}
-        uses: ./.github/actions/cached-tool
-        with:
-          kind: go
-          name: go-mutants
-          spec: github.com/P4suta/go-mutants/cmd/go-mutants@v0.0.0-20261021125843-e9c9682eed15
-      - name: Seeded proof, weakened tests turn the mutation score red (cargo-gamma and go-mutants)
-        if: ${{ needs.scope.outputs.mode == 'full' && needs.scope.outputs.engine == 'fast' }}
-        run: |
-          Q="$RUNNER_TEMP/q"
-          # The same proof for the fast tools: mutate only recognize.* and let only the tests that do not exercise it decide: every mutant is undetected.
-          (cd rust && CIC_FORMS_ROOT="$GITHUB_WORKSPACE" cargo +"$RUST_TOOLCHAIN" gamma run --mutators "$GAMMA_MUTATORS" --file src/recognize.rs \
-            --include-test subset --jobs 2 --artifact-dir "$Q/gamma-weak") || true
-          # go-mutants runs the test binaries it built once, so a narrower `go test` command or -run flag does not weaken them: the tree is weakened instead. Only the
-          # file with the test that does not exercise recognize.go stays; this is the last step of the job, nothing after it needs the other tests.
-          keep=$(grep -l TestParseReadsTheSupportedSubset go/*_test.go | head -1)
-          find go -name '*_test.go' ! -path "$keep" -delete
-          go work init ./go
-          go-mutants run --include go/recognize.go --profile all --jobs 2 --report json
-          mkdir -p "$Q/gomutants-weak" && cp reports/mutation/mutation.json "$Q/gomutants-weak/mutation.json"
-          rm -rf go.work go.work.sum reports
-          set +e
-          OUT=$(python3 tools/quality_gate.py check --rust-lines "$Q/in/lines/rust-lines.json" --go-lines "$Q/in/lines/go-lines.out" \
-            --gamma-reports "$Q/gamma-weak/gamma-report.json" --gomutants-reports "$Q/gomutants-weak/mutation.json")
-          RC=$?
-          echo "$OUT"
-          test "$RC" -eq 1
-          echo "$OUT" | grep -q "FAIL rust mutation score .*BELOW_THRESHOLD"
-          echo "$OUT" | grep -q "FAIL go mutation score .*BELOW_THRESHOLD"
       - name: Seeded proof, weakened tests turn the mutation score red
         if: ${{ needs.scope.outputs.mode == 'full' && needs.scope.outputs.engine == 'classic' }}
         run: |
@@ -2010,7 +1828,7 @@ jobs:
 
   proof-compare:
     name: "proof / proof-compare"
-    needs: [inherit, quality-gate-selftest, evidence-selftest, rust, go, branch-coverage, scope, quality-lines, plan, quality-mutation-rust, quality-mutation-go, diff-plan, diff-mutation-rust, diff-mutation-go, diff-gamma, fast-list, fast-mutation-rust, fast-mutation-go, shadow-gamma, quality, fuzz-target, fuzz, seeded-defects-shard, seeded-defects, proof-baselines, parity, edit-proof, diff-proof, patch-proof, proof-plan, proof-finish, proof-mutplan, fuzz-plan]
+    needs: [inherit, quality-gate-selftest, evidence-selftest, rust, go, branch-coverage, scope, quality-lines, plan, quality-mutation-rust, quality-mutation-go, diff-plan, diff-mutation-rust, diff-mutation-go, diff-gamma, shadow-gamma, quality, fuzz-target, fuzz, seeded-defects-shard, seeded-defects, proof-baselines, parity, edit-proof, diff-proof, patch-proof, proof-plan, proof-finish, proof-mutplan, fuzz-plan]
     if: ${{ always() && !cancelled() && github.event_name != 'pull_request' && inputs.compare_reference == true }}   # enabled only for an intentional same-commit reference comparison
     runs-on: ubuntu-latest
     timeout-minutes: 40   # it waits for the p1 run of the same commit

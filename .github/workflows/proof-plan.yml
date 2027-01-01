@@ -190,11 +190,32 @@ jobs:
           key: proof-qual-${{ runner.os }}-${{ hashFiles('tools/proof-plan/**', '!**/__pycache__/**') }}   # the self-test leaves .pyc files: they must not move the key
           restore-keys: |
             proof-qual-${{ runner.os }}-
+      - name: Go and Rust preprocessors emit the current source-object set before planning
+        if: env.PHASE != 'finish'
+        continue-on-error: true
+        run: |
+          if [ -f "$TOOL/object_inventory.py" ]; then
+            python3 "$TOOL/object_inventory.py" --repo "$GITHUB_WORKSPACE" \
+              --typeddeps "$RUNNER_TEMP/pp/typeddeps" --scipdeps "$RUNNER_TEMP/pp/scipdeps" \
+              --toolchain "$RUST_TOOLCHAIN" --commit "$(git rev-parse HEAD)" --outdir "$RUNNER_TEMP/preprocessed" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Trusted preprocessor is not available in the base planner; no object inventory is emitted and mutation jobs use full-suite fallback.' | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Plan (decide, nothing is skipped)
         if: env.PHASE != 'finish'
         run: |
-          python3 "$TOOL/plan.py" --repo . --typeddeps "$RUNNER_TEMP/pp/typeddeps" --scipdeps "$RUNNER_TEMP/pp/scipdeps" \
-            --rust-toolchain "$RUST_TOOLCHAIN" --tooling-trust "$TOOLING_TRUST" --out "$RUNNER_TEMP/plan" --qual-cache "$RUNNER_TEMP/qual/qualification.json" --sha "$HEAD_SHA" $PREV_ARG
+          if grep -q -- '--go-graph-input' "$TOOL/plan.py" && [ -s "$RUNNER_TEMP/preprocessed/go-graph.json" ] && [ -s "$RUNNER_TEMP/preprocessed/rust-graph.json" ]; then
+            python3 "$TOOL/plan.py" --repo . --typeddeps "$RUNNER_TEMP/pp/typeddeps" --scipdeps "$RUNNER_TEMP/pp/scipdeps" \
+              --go-graph-input "$RUNNER_TEMP/preprocessed/go-graph.json" --rust-graph-input "$RUNNER_TEMP/preprocessed/rust-graph.json" \
+              --rust-toolchain "$RUST_TOOLCHAIN" --tooling-trust "$TOOLING_TRUST" --out "$RUNNER_TEMP/plan" \
+              --qual-cache "$RUNNER_TEMP/qual/qualification.json" --sha "$HEAD_SHA" --tree-commit "$(git rev-parse HEAD)" $PREV_ARG
+          else
+            echo 'Trusted planner predates preprocessed object inputs; preserve the legacy plan and use full mutation-suite fallback.' | tee -a "$GITHUB_STEP_SUMMARY"
+            python3 "$TOOL/plan.py" --repo . --typeddeps "$RUNNER_TEMP/pp/typeddeps" --scipdeps "$RUNNER_TEMP/pp/scipdeps" \
+              --rust-toolchain "$RUST_TOOLCHAIN" --tooling-trust "$TOOLING_TRUST" --out "$RUNNER_TEMP/plan" \
+              --qual-cache "$RUNNER_TEMP/qual/qualification.json" --sha "$HEAD_SHA" $PREV_ARG
+          fi
           python3 "$TOOL/graph_cache.py" stamp --directory "$RUNNER_TEMP/plan" --plan "$RUNNER_TEMP/plan/plan.json" \
             --tree-commit "$(git rev-parse HEAD)" --out "$RUNNER_TEMP/plan/graph-cache.json"
           python3 - "$RUNNER_TEMP/plan/graph-cache.json" >> "$GITHUB_STEP_SUMMARY" <<'PY'
@@ -217,31 +238,17 @@ jobs:
               --source "$RUNNER_TEMP/graph-baseline/source.json"
             rm -f "$RUNNER_TEMP/graph-baseline/graph-cache.json"
           fi
-      - name: Build exact-commit Go mutation test scope (optional; absence means full package tests)
+      - name: Plan the unified mutation DAG from the preprocessed source-object set
         if: env.PHASE == 'plan'
         continue-on-error: true
         run: |
-          if [ ! -f "$TOOL/mutation_scope.py" ]; then
-            echo 'Mutation scope tool is not available in the trusted planner revision; Go mutation runs will use full package tests.' | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
+          if [ -s "$RUNNER_TEMP/preprocessed/source-object-inventory.json" ] && [ -f "$TOOL/mutation_dag.py" ]; then
+            python3 "$TOOL/mutation_dag.py" --inventory "$RUNNER_TEMP/preprocessed/source-object-inventory.json" \
+              --plan "$RUNNER_TEMP/plan/plan.json" --commit "$(git rev-parse HEAD)" \
+              --out "$RUNNER_TEMP/plan/mutation-dag.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Preprocessed object inventory or trusted DAG planner unavailable; all mutation adapters retain full-suite fallback.' | tee -a "$GITHUB_STEP_SUMMARY"
           fi
-          SCOPE_SHA=$(git rev-parse HEAD)
-          python3 "$TOOL/mutation_scope.py" build --graph "$RUNNER_TEMP/plan/go-graph.json" --plan "$RUNNER_TEMP/plan/plan.json" \
-            --commit "$SCOPE_SHA" --out "$RUNNER_TEMP/plan/mutation-scope.json"
-          echo 'Exact-commit object-to-test map built; any runtime uncertainty still falls back to the full package.' | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Build exact-commit Rust mutation test scope (optional; absence means full test suite)
-        if: env.PHASE == 'plan'
-        continue-on-error: true
-        run: |
-          if [ ! -f "$TOOL/mutation_scope.py" ] || [ ! -f "$TOOL/rust_mutation_groups.py" ]; then
-            echo 'Rust mutation scope tooling is unavailable; mutation runs will use the full test suite.' | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          SCOPE_SHA=$(git rev-parse HEAD)
-          python3 "$TOOL/mutation_scope.py" build-rust --graph "$RUNNER_TEMP/plan/rust-graph.json" \
-            --current "$RUNNER_TEMP/plan/current.json" --plan "$RUNNER_TEMP/plan/plan.json" \
-            --commit "$SCOPE_SHA" --out "$RUNNER_TEMP/plan/rust-mutation-scope.json"
-          echo 'Exact-commit Rust object-to-test map built; ambiguity falls back to all Rust tests.' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Build exact-commit object-to-fuzz-target map (optional; absence means language-wide fuzz targets)
         if: env.PHASE == 'plan'
         continue-on-error: true
@@ -313,8 +320,8 @@ jobs:
           cp "$RUNNER_TEMP/graph-baseline-selection.json" "$RUNNER_TEMP/artifact/"
           for f in baseline-go-delta.json baseline-rust-delta.json; do [ ! -f "$RUNNER_TEMP/plan/$f" ] || cp "$RUNNER_TEMP/plan/$f" "$RUNNER_TEMP/artifact/"; done
           if [ -f "$RUNNER_TEMP/graph-baseline/graph-cache.json" ]; then cp -r "$RUNNER_TEMP/graph-baseline" "$RUNNER_TEMP/artifact/graph-baseline"; fi
-          if [ -f "$RUNNER_TEMP/plan/mutation-scope.json" ]; then cp "$RUNNER_TEMP/plan/mutation-scope.json" "$RUNNER_TEMP/artifact/"; fi
-          if [ -f "$RUNNER_TEMP/plan/rust-mutation-scope.json" ]; then cp "$RUNNER_TEMP/plan/rust-mutation-scope.json" "$RUNNER_TEMP/artifact/"; fi
+          if [ -f "$RUNNER_TEMP/plan/mutation-dag.json" ]; then cp "$RUNNER_TEMP/plan/mutation-dag.json" "$RUNNER_TEMP/artifact/"; fi
+          if [ -f "$RUNNER_TEMP/preprocessed/source-object-inventory.json" ]; then cp "$RUNNER_TEMP/preprocessed/source-object-inventory.json" "$RUNNER_TEMP/artifact/"; fi
           if [ -f "$RUNNER_TEMP/plan/fuzz-target-scope.json" ]; then cp "$RUNNER_TEMP/plan/fuzz-target-scope.json" "$RUNNER_TEMP/artifact/"; fi
           if [ -d "$RUNNER_TEMP/prev" ]; then cp -r "$RUNNER_TEMP/prev" "$RUNNER_TEMP/artifact/prev"; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

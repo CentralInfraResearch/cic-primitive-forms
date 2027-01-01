@@ -38,6 +38,8 @@ class Generated(unittest.TestCase):
                     continue   # consumes the planner's optional Rust object-to-test map
                 if k == "quality-mutation-rust" and field in ("needs", "if", "steps"):
                     continue   # wired to the carry-over: see the tests below
+                if k == "quality-mutation-go" and field in ("needs", "steps"):
+                    continue   # full mutant execution consumes the shared exact-commit DAG
                 self.assertEqual(j.get(field), p.get(field), (k, field))
 
     def test_the_planner_job_is_called(self):
@@ -84,13 +86,13 @@ class Generated(unittest.TestCase):
         for k, j in PROOF["jobs"].items():
             needs = j.get("needs", [])
             needs = [needs] if isinstance(needs, str) else needs
-            self.assertEqual("proof-plan" in needs, k in ("rust", "go", "diff-mutation-go", "diff-mutation-rust", "proof-finish", "proof-compare", "fuzz-plan"), k)
+            self.assertEqual("proof-plan" in needs, k in ("rust", "go", "quality-mutation-rust", "quality-mutation-go", "diff-mutation-go", "diff-mutation-rust", "proof-finish", "proof-compare", "fuzz-plan"), k)
             self.assertEqual("proof-mutplan" in needs, k in ("quality-mutation-rust", "proof-compare"), k)
 
     def test_go_diff_mutation_uses_exact_commit_scope_when_available(self):
         job = PROOF["jobs"]["diff-mutation-go"]
         self.assertIn("proof-plan", job["needs"])
-        self.assertIn("!cancelled()", job["if"])
+        self.assertIn("needs.scope.outputs.mode == 'diff'", job["if"])
         self.assertTrue(any("proof-plan-data" == s.get("with", {}).get("name") and s.get("continue-on-error") for s in job["steps"]))
         run = next(s["run"] for s in job["steps"] if "CIC_MUTATION_SCOPE_FILE" in str(s.get("run", "")))
         self.assertIn("CIC_MUTATION_SCOPE_SHA", run)
@@ -100,16 +102,21 @@ class Generated(unittest.TestCase):
         self.assertIn("proof-plan", job["needs"])
         self.assertTrue(any("proof-plan-data" == s.get("with", {}).get("name") and s.get("continue-on-error") for s in job["steps"]))
         run = next(s["run"] for s in job["steps"] if "rust_mutation_groups.py run" in str(s.get("run", "")))
-        for expected in ("rust-mutation-scope.json", "--names", "--patch", "--commit"):
+        for expected in ("mutation-dag.json", "--names", "--patch", "--commit"):
             self.assertIn(expected, run)
 
-    def test_fast_full_mutations_run_after_expected_skipped_diff_jobs(self):
-        for name in ("fast-mutation-rust", "fast-mutation-go"):
-            with self.subTest(job=name):
-                job = PROOF["jobs"][name]
-                self.assertIn("!cancelled()", job["if"])
-                self.assertIn("needs.scope.outputs.engine == 'fast'", job["if"])
-                self.assertIn("needs.fast-list.result == 'success'", job["if"])
+    def test_full_mutations_are_proof_dag_gated_not_fast_engine_gated(self):
+        scope = "\n".join(str(s.get("run", "")) for s in PROOF["jobs"]["scope"]["steps"])
+        self.assertIn("engine=classic", scope)
+        self.assertNotIn("engine=fast", scope)
+        self.assertNotIn("fast-list", PROOF["jobs"])
+        self.assertNotIn("fast-mutation-rust", PROOF["jobs"])
+        self.assertNotIn("fast-mutation-go", PROOF["jobs"])
+        for language in ("rust", "go"):
+            job = PROOF["jobs"]["quality-mutation-" + language]
+            self.assertIn("proof-plan", job["needs"])
+            self.assertTrue(any(x.get("with", {}).get("name") == "proof-plan-data" for x in job["steps"]))
+        self.assertIn("mutation-dag.json", "\n".join(str(s.get("run", "")) for s in PROOF["jobs"]["quality-mutation-go"]["steps"]))
 
     def test_fuzz_pr_matrix_is_refined_by_exact_proof_map_with_coarse_fallback(self):
         plan = PROOF["jobs"]["fuzz-plan"]
@@ -185,13 +192,15 @@ class Generated(unittest.TestCase):
 
     def test_the_mutation_shard_is_wired_to_the_carry_over_and_runs_without_it(self):
         j, o = PROOF["jobs"]["quality-mutation-rust"], P1["jobs"]["quality-mutation-rust"]
-        self.assertEqual(j["needs"], o["needs"] + ["proof-mutplan"])
+        self.assertEqual(j["needs"], o["needs"] + ["proof-mutplan", "proof-plan"])
         # a failed or skipped prediction must not skip the shard; the plan and the classic FULL are still required
         for must in ("!cancelled()", "needs.plan.result == 'success'", "mode == 'full'", "engine == 'classic'"):
             self.assertIn(must, j["if"])
         text = "\n".join(str(s.get("run", "")) for s in j["steps"])
         self.assertIn("mutcarry.py merge", text)
-        self.assertIn('"${EXARGS[@]}"', text)
+        self.assertIn("mutation-dag.json", text)
+        self.assertIn("rust_mutation_groups.py run", text)
+        self.assertIn('--patch ""', text)
         dl = [s for s in j["steps"] if "download-artifact" in str(s.get("uses"))]
         self.assertTrue(dl and all(s.get("continue-on-error") for s in dl))
         # the merge comes before the upload of the report the gate reads

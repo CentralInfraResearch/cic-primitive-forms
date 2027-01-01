@@ -97,7 +97,10 @@ def run_groups(scope_path, names_path, patch, commit, crate, toolchain, outdir, 
         with open(group_names, "w", encoding="utf-8") as fh:
             json.dump(group["mutants"], fh)
         regex = regex_of(group["mutants"])
-        listed = subprocess.run(["cargo", "+" + toolchain, "mutants", "--list", "--json", "--in-diff", patch, "-F", regex],
+        list_cmd = ["cargo", "+" + toolchain, "mutants", "--list", "--json"]
+        if patch:
+            list_cmd += ["--in-diff", patch]
+        listed = subprocess.run(list_cmd + ["-F", regex],
                                 cwd=crate, capture_output=True, text=True)
         if listed.returncode:
             raise PlanError("cargo-mutants failed to list a planned group")
@@ -110,7 +113,10 @@ def run_groups(scope_path, names_path, patch, commit, crate, toolchain, outdir, 
         if verified.returncode:
             raise PlanError("cargo-mutants group selection differs from the planned exact names")
         dest = os.path.join(outdir, "group-%03d" % i)
-        cmd = ["cargo", "+" + toolchain, "mutants", "--in-diff", patch, "-F", regex, "--baseline=skip",
+        cmd = ["cargo", "+" + toolchain, "mutants"]
+        if patch:
+            cmd += ["--in-diff", patch]
+        cmd += ["-F", regex, "--baseline=skip",
                "--output", dest, "--jobs", "1", "--timeout", str(timeout)] + cargo_args(group["skip"])
         print("Rust mutation group %d/%d: %d mutant(s), %s tests" %
               (i + 1, len(groups), len(group["mutants"]), group["mode"]), flush=True)

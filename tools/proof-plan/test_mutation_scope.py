@@ -1,11 +1,15 @@
 """Fail-closed tests for object-level Go mutation test selection."""
 import copy
+import json
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mutation_scope as ms  # noqa: E402
+import mutation_dag as md  # noqa: E402
+import object_inventory as oi  # noqa: E402
 import rust_mutation_groups as rmg  # noqa: E402
 
 
@@ -184,6 +188,53 @@ class RustMutationGroups(unittest.TestCase):
     def test_cargo_args_keep_full_tests_and_add_only_proven_skips(self):
         self.assertEqual(rmg.cargo_args([]), ["--", "--tests"])
         self.assertEqual(rmg.cargo_args(["mod_b::test_b"]), ["--", "--tests", "--", "--skip", "mod_b::test_b"])
+
+
+class UnifiedMutationDAG(unittest.TestCase):
+    def make_dag(self, directory):
+        inventory = oi.normalize(graph(), rust_graph(), "abc")
+        inventory_path = os.path.join(directory, "inventory.json")
+        plan_path = os.path.join(directory, "plan.json")
+        with open(inventory_path, "w") as stream:
+            json.dump(inventory, stream)
+        with open(plan_path, "w") as stream:
+            json.dump({"schema": "cic-proof-plan/plan/v1", "tooling_trust": "main", "tree_commit": "abc",
+                       "extractor_errors": {}, "qualified": {"go": ["go.func"], "rust": ["rs.fn"]}}, stream)
+        return md.build(inventory_path, plan_path, "abc")
+
+    def test_one_exact_commit_dag_contains_all_language_tests_and_dispatches_adapters(self):
+        with tempfile.TemporaryDirectory() as d:
+            dag = self.make_dag(d)
+        self.assertEqual(dag["schema"], md.SCHEMA)
+        self.assertEqual(dag["commit"], "abc")
+        self.assertEqual({n["language"] for n in dag["nodes"] if n["kind"] == "test"}, {"go", "rust"})
+        self.assertEqual(dag["python"]["fallback"], "full-suite")
+        mode, regex, _ = ms.select(dag, "pkg", "pkg/a.go", "a\nb\nold\nd\ne\nf\ng\nh\ni\n",
+                                   "a\nb\nnew\nd\ne\nf\ng\nh\ni\n", "abc")
+        self.assertEqual((mode, regex), ("selected", "^(ExampleChanged|TestChanged)$"))
+        rust_choice = ms.rust_select(dag, "src/lib.rs:3:2: fn changed", "abc")
+        self.assertEqual(rust_choice["mode"], "selected")
+        self.assertEqual(rust_choice["tests"], ["cic_primitive_forms::mod_a::test_a", "integration::test_c"])
+        altered = copy.deepcopy(dag)
+        altered["languages"]["rust"]["objects"] = []
+        altered.pop("dag_sha256")
+        altered["dag_sha256"] = __import__("hashlib").sha256(json.dumps(altered, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        self.assertEqual(ms.rust_select(altered, "src/lib.rs:3:2: fn changed", "abc")["mode"], "full")
+
+    def test_stale_or_missing_language_adapter_fails_closed(self):
+        with tempfile.TemporaryDirectory() as d:
+            dag = self.make_dag(d)
+            bad = copy.deepcopy(dag)
+            bad["languages"].pop("rust")
+            bad.pop("dag_sha256")
+            bad["dag_sha256"] = __import__("hashlib").sha256(json.dumps(bad, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            self.assertEqual(ms.rust_select(bad, "src/lib.rs:3:2: fn changed", "abc")["mode"], "full")
+            unsigned = copy.deepcopy(dag)
+            unsigned["languages"]["rust"]["tests"] = []
+            self.assertEqual(ms.rust_select(unsigned, "src/lib.rs:3:2: fn changed", "abc")["mode"], "full")
+            tampered = copy.deepcopy(dag)
+            tampered["commit"] = "wrong"
+            self.assertEqual(ms.rust_select(tampered, "src/lib.rs:3:2: fn changed", "abc")["mode"], "full")
 
 
 if __name__ == "__main__":

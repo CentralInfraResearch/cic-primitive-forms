@@ -172,11 +172,16 @@ def current_evidence(root, a, idents, prev_tests=None, go_graph_out=None, rust_g
     data = data_digest(root)
     env = env_digests(root, a.rust_toolchain)
     res, errors = {}, {}
-    r = run([os.path.abspath(a.typeddeps), os.path.join(root, "go")])  # -mod=readonly: the extractor must not rewrite go.mod of the tree it reads
-    if r.returncode:
-        errors["go"] = r.stderr[-400:]
+    if a.go_graph_input:
+        go_graph = gc.canonical_graph(json.load(open(a.go_graph_input, encoding="utf-8")))
+        r = None
     else:
-        go_graph = gc.canonical_graph(json.loads(r.stdout))
+        r = run([os.path.abspath(a.typeddeps), os.path.join(root, "go")])  # -mod=readonly: the extractor must not rewrite go.mod
+    if r is not None and r.returncode:
+        errors["go"] = r.stderr[-400:]
+    elif a.go_graph_input or r is not None:
+        if not a.go_graph_input:
+            go_graph = gc.canonical_graph(json.loads(r.stdout))
         if go_graph_out:
             with open(go_graph_out, "w", encoding="utf-8") as fh:
                 json.dump(go_graph, fh, sort_keys=True)
@@ -186,10 +191,13 @@ def current_evidence(root, a, idents, prev_tests=None, go_graph_out=None, rust_g
         # rust-analyzer indexes a crate that has been built (build script outputs, proc-macro expansions) differently from one that has
         # not: on the same source, 230 of 253 Rust keys differed between the two states. The state is made the same, the built one, before
         # indexing, so that the key of a test does not depend on whether a cache restored target/.
-        b = run(["rustup", "run", a.rust_toolchain, "cargo", "test", "--locked", "--no-run"], cwd=os.path.join(root, "rust"))
-        if b.returncode:
-            raise subprocess.CalledProcessError(b.returncode, "cargo test --no-run", stderr=b.stderr)
-        g = gc.canonical_graph(rg.graph(os.path.join(root, "rust"), a.scipdeps, a.rust_toolchain))
+        if a.rust_graph_input:
+            g = gc.canonical_graph(json.load(open(a.rust_graph_input, encoding="utf-8")))
+        else:
+            b = run(["rustup", "run", a.rust_toolchain, "cargo", "test", "--locked", "--no-run"], cwd=os.path.join(root, "rust"))
+            if b.returncode:
+                raise subprocess.CalledProcessError(b.returncode, "cargo test --no-run", stderr=b.stderr)
+            g = gc.canonical_graph(rg.graph(os.path.join(root, "rust"), a.scipdeps, a.rust_toolchain))
         if rust_graph_out:
             with open(rust_graph_out, "w", encoding="utf-8") as fh:
                 json.dump(g, fh, sort_keys=True)
@@ -302,6 +310,8 @@ def main():
     ap.add_argument("--repo", default=".")
     ap.add_argument("--typeddeps", required=True)
     ap.add_argument("--scipdeps", required=True)
+    ap.add_argument("--go-graph-input")
+    ap.add_argument("--rust-graph-input")
     ap.add_argument("--rust-toolchain", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--prev")
@@ -309,6 +319,7 @@ def main():
                     help="where this planner came from: main (the base of the pull request, or a push to main) or the branch under test")
     ap.add_argument("--qual-cache", help="a file: the qualification of exactly these builds and probes is read from it, or measured and written to it")
     ap.add_argument("--sha", default="")
+    ap.add_argument("--tree-commit", default="")
     a = ap.parse_args()
     root = os.path.abspath(a.repo)
     os.makedirs(a.out, exist_ok=True)
@@ -330,7 +341,7 @@ def main():
     decisions = decide(prev, cur, assurance)
     json.dump({"schema": SCHEMA, "commit": a.sha, "tests": cur}, open(os.path.join(a.out, "current.json"), "w"))
     source = load_source(a.prev) if a.prev else {"trust": "none"}
-    json.dump({"schema": "cic-proof-plan/plan/v1", "commit": a.sha, "previous_commit": prev_commit, "previous_source": source,
+    json.dump({"schema": "cic-proof-plan/plan/v1", "commit": a.sha, "tree_commit": a.tree_commit or a.sha, "previous_commit": prev_commit, "previous_source": source,
                "extractors": {"go": go_id, "rust": rs_id}, "toolchain": tc,
                "graph_builder": gc.builder_identity(os.path.dirname(os.path.abspath(__file__))),
                "tooling_trust": a.tooling_trust, "extractor_errors": errors,
