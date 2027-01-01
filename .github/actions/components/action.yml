@@ -1,0 +1,16 @@
+name: components
+description: The one component outside this repository, at a pinned commit (CIC_Relay). The Forms tools are this repository's own. Sets RELAY and FORMS.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        fetch() {
+          git init -q "$RUNNER_TEMP/$1"
+          git -C "$RUNNER_TEMP/$1" fetch -q --depth 1 "https://github.com/$2" "$3"
+          git -C "$RUNNER_TEMP/$1" checkout -q FETCH_HEAD
+        }
+        fetch relay CentralInfraResearch/CIC_Relay 27c358058b0f8b7b1038049810ee2511b54fddab
+        echo "RELAY=$RUNNER_TEMP/relay" >> "$GITHUB_ENV"
+        echo "FORMS=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"

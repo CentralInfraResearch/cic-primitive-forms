@@ -1,0 +1,329 @@
+name: gate
+# The gate of a pull request into main. It starts when pr-signal starts (workflow_run), so the workflow and ci/ are those of main: the
+# pull request cannot rewrite what judges it. Its commit is checked out apart (subject/) and is only tested. No job has a write token.
+# The verdict goes to the pull request's commit as the check "gate" of a GitHub App: a workflow of the pull request cannot forge it,
+# and its key is in the environment "gate", which only a run of main can read.
+on:
+  workflow_run:
+    workflows: ["pr-signal"]
+    types: [requested]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "number of the pull request to judge (when the signal did not start the gate)"
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: gate-${{ inputs.pr || format('{0}/{1}', github.event.workflow_run.head_repository.full_name, github.event.workflow_run.head_branch) }}
+  cancel-in-progress: true
+env:
+  GO_VERSION: "1.27.2"
+  GO_MUTANTS: github.com/P4suta/go-mutants/cmd/go-mutants@v0.0.0-20261021125843-e9c9682eed15
+  RUST_TOOLCHAIN: "1.99.1"
+  FUZZ_NIGHTLY: nightly-2026-10-17
+  PYTHONUNBUFFERED: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+jobs:
+  resolve:
+    name: pull request under judgement
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.r.outputs.sha }}
+      base: ${{ steps.r.outputs.base }}
+    steps:
+      - id: r
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          HEAD: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          filter='select(.state=="open" and .base.ref=="main") | "\(.head.sha) \(.base.sha)"'
+          if [ -n "$PR" ]; then
+            found=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$((PR))" --jq "$filter")
+          else
+            found=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main" --jq ".[] | select(.head.sha==\"$HEAD\") | $filter" | head -n 1)
+          fi
+          [ -n "$found" ] || { echo "no open pull request into main for this signal"; exit 1; }
+          read -r sha base <<< "$found"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+
+  check:
+    name: open the check
+    needs: resolve
+    if: ${{ vars.GATE_APP_CLIENT_ID != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: gate
+    outputs:
+      id: ${{ steps.c.outputs.id }}
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
+        with:
+          client-id: ${{ vars.GATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GATE_APP_KEY }}
+          permission-checks: write
+      - id: c
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          SHA: ${{ needs.resolve.outputs.sha }}
+          URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          id=$(gh api "repos/$GITHUB_REPOSITORY/check-runs" -f name=gate -f head_sha="$SHA" -f status=in_progress -f details_url="$URL" --jq .id)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  candidate:
+    name: candidate CI self-test
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - run: python3 ci/test_pipeline.py
+
+  plan:
+    name: plan (planner and stack preprocessors)
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      unit: ${{ steps.plan.outputs.unit }}
+      mutation: ${{ steps.plan.outputs.mutation }}
+      differential: ${{ steps.plan.outputs.differential }}
+      fuzz: ${{ steps.plan.outputs.fuzz }}
+      lint: ${{ steps.plan.outputs.lint }}
+      coverage: ${{ steps.plan.outputs.coverage }}
+      seeded: ${{ steps.plan.outputs.seeded }}
+      supply: ${{ steps.plan.outputs.supply }}
+      mutesting: ${{ steps.plan.outputs.mutesting }}
+      checks: ${{ steps.plan.outputs.checks }}
+      faults: ${{ steps.plan.outputs.faults }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          path: subject
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/components
+      - uses: ./.github/actions/project
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Rust toolchain with rust-analyzer
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rust-analyzer
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b  # v2.91.15
+        with:
+          tool: cargo-mutants@27.1.0
+      - name: Graph extractors (cic-primitive-forms) and go-mutants
+        run: |
+          for x in typeddeps scipdeps; do (cd "$FORMS/tools/proof-plan/extractor/$x" && go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/bin/$x" .); done
+          GOBIN="$RUNNER_TEMP/bin" go install "$GO_MUTANTS"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          echo "TYPEDDEPS=$RUNNER_TEMP/bin/typeddeps" >> "$GITHUB_ENV"
+          echo "SCIPDEPS=$RUNNER_TEMP/bin/scipdeps" >> "$GITHUB_ENV"
+          echo "RUST_ANALYZER=$(rustup which --toolchain "$RUST_TOOLCHAIN" rust-analyzer)" >> "$GITHUB_ENV"
+      - name: Decision rules, self-test
+        run: python3 ci/test_pipeline.py
+      - name: Planner, then the preprocessor of every stack
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE: ${{ needs.resolve.outputs.base }}
+        run: |
+          set -euo pipefail
+          export SUBJECT="$GITHUB_WORKSPACE/subject"
+          rustup run "$RUST_TOOLCHAIN" python3 ci/pipeline.py plan --mode pr --base "$PR_BASE" --fuzz --static --out "$RUNNER_TEMP/stacks" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: stacks
+          path: ${{ runner.temp }}/stacks/
+          if-no-files-found: error
+
+  unit:
+    needs: [resolve, plan]
+    if: ${{ needs.plan.outputs.unit != '[]' }}
+    uses: ./.github/workflows/stack.yml
+    with:
+      subject: ${{ needs.resolve.outputs.sha }}
+      matrix: ${{ needs.plan.outputs.unit }}
+
+  mutation:
+    needs: [resolve, plan]
+    if: ${{ needs.plan.outputs.mutation != '[]' }}
+    uses: ./.github/workflows/stack.yml
+    with:
+      subject: ${{ needs.resolve.outputs.sha }}
+      matrix: ${{ needs.plan.outputs.mutation }}
+
+  differential:
+    needs: [resolve, plan]
+    if: ${{ needs.plan.outputs.differential != '[]' }}
+    uses: ./.github/workflows/stack.yml
+    with:
+      subject: ${{ needs.resolve.outputs.sha }}
+      matrix: ${{ needs.plan.outputs.differential }}
+
+  fuzz:
+    needs: [resolve, plan]
+    if: ${{ needs.plan.outputs.fuzz != '[]' }}
+    uses: ./.github/workflows/stack.yml
+    with:
+      subject: ${{ needs.resolve.outputs.sha }}
+      matrix: ${{ needs.plan.outputs.fuzz }}
+
+  lint:
+    needs: [resolve, plan]
+    if: ${{ needs.plan.outputs.lint != '[]' }}
+    uses: ./.github/workflows/stack.yml
+    with:
+      subject: ${{ needs.resolve.outputs.sha }}
+      matrix: ${{ needs.plan.outputs.lint }}
+
+  coverage:
+    needs: [resolve, plan]
+    if: ${{ needs.plan.outputs.coverage != '[]' }}
+    uses: ./.github/workflows/stack.yml
+    with:
+      subject: ${{ needs.resolve.outputs.sha }}
+      matrix: ${{ needs.plan.outputs.coverage }}
+
+  seeded:
+    needs: [resolve, plan]
+    if: ${{ needs.plan.outputs.seeded != '[]' }}
+    uses: ./.github/workflows/stack.yml
+    with:
+      subject: ${{ needs.resolve.outputs.sha }}
+      matrix: ${{ needs.plan.outputs.seeded }}
+
+  supply:
+    needs: [resolve, plan]
+    if: ${{ needs.plan.outputs.supply != '[]' }}
+    uses: ./.github/workflows/stack.yml
+    with:
+      subject: ${{ needs.resolve.outputs.sha }}
+      matrix: ${{ needs.plan.outputs.supply }}
+
+  mutesting:
+    needs: [resolve, plan]
+    if: ${{ needs.plan.outputs.mutesting != '[]' }}
+    uses: ./.github/workflows/stack.yml
+    with:
+      subject: ${{ needs.resolve.outputs.sha }}
+      matrix: ${{ needs.plan.outputs.mutesting }}
+
+  checks:
+    needs: [resolve, plan]
+    if: ${{ needs.plan.outputs.checks != '[]' }}
+    uses: ./.github/workflows/stack.yml
+    with:
+      subject: ${{ needs.resolve.outputs.sha }}
+      matrix: ${{ needs.plan.outputs.checks }}
+
+  faults:
+    needs: [resolve, plan]
+    if: ${{ needs.plan.outputs.faults != '[]' }}
+    uses: ./.github/workflows/stack.yml
+    with:
+      subject: ${{ needs.resolve.outputs.sha }}
+      matrix: ${{ needs.plan.outputs.faults }}
+
+  root:
+    name: verdict
+    needs: [resolve, check, candidate, plan, unit, mutation, differential, fuzz, faults, lint, coverage, seeded, supply, mutesting, checks]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          path: subject
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/components
+      - uses: ./.github/actions/project
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Tools of the independent listing (completeness), no code of the tree under test runs with them
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          GOBIN="$RUNNER_TEMP/bin" go install "$GO_MUTANTS"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >> "$GITHUB_ENV"
+          echo "GOTOOLCHAIN=local" >> "$GITHUB_ENV"
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b  # v2.91.15
+        with:
+          tool: cargo-mutants@27.1.0
+      - name: Tool, cidag (CIC_Relay)
+        run: |
+          (cd "$RELAY" && GOFLAGS=-mod=readonly go build -o "$RUNNER_TEMP/cidag" ./tools/cidag)
+          echo "CIDAG=$RUNNER_TEMP/cidag" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: stacks
+          path: ${{ runner.temp }}/stacks
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: results-*
+          path: ${{ runner.temp }}/results
+      - name: Evaluator of every stack, CI root
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BASE: ${{ needs.resolve.outputs.base }}
+        run: SUBJECT="$GITHUB_WORKSPACE/subject" python3 ci/pipeline.py root --mode pr --base "$PR_BASE" --stacks "$RUNNER_TEMP/stacks" --results "$RUNNER_TEMP/results" --out "$RUNNER_TEMP/root" | tee -a "$GITHUB_STEP_SUMMARY"; exit "${PIPESTATUS[0]}"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: ${{ always() }}
+        with:
+          name: ci-root
+          path: ${{ runner.temp }}/root/
+          if-no-files-found: warn
+      - name: Every job before this one succeeded, or had nothing to do
+        if: ${{ always() }}
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: echo "$NEEDS" | jq -e 'all(.[]; .result == "success" or .result == "skipped") and .plan.result == "success"'
+
+  conclude:
+    name: close the check
+    needs: [resolve, check, root]
+    if: ${{ always() && needs.check.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: gate
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
+        with:
+          client-id: ${{ vars.GATE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GATE_APP_KEY }}
+          permission-checks: write
+      - env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ID: ${{ needs.check.outputs.id }}
+          CONCLUSION: ${{ needs.root.result == 'success' && 'success' || 'failure' }}
+        run: gh api -X PATCH "repos/$GITHUB_REPOSITORY/check-runs/$ID" -f status=completed -f conclusion="$CONCLUSION" --silent
