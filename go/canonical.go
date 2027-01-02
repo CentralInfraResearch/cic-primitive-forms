@@ -125,7 +125,7 @@ func writeValueString(b *strings.Builder, s string) error {
 		case '\n':
 			b.WriteString(`\n`)
 		case '\f':
-			b.WriteString(`\f`)
+			writeValueEscape(b, r)
 		case '\r':
 			b.WriteString(`\r`)
 		case '<', '>', '&', '\u2028', '\u2029':
