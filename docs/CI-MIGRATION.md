@@ -64,3 +64,5 @@ latest `gate` check on the pull request head was written by the gate App with su
 and scanned nothing, so a release needs a manual full run first. Long fuzzing and the fault cases then run in the nightly and in releases.
 
 `docgate` is the first step of the plan job: an undocumented declaration stops the run before any stack starts.
+
+<!-- gate probe, not to be merged -->
