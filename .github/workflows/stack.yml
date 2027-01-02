@@ -1,0 +1,110 @@
+name: stack
+# The runners of one test kind, called by pipeline.yml so that the Actions sidebar groups them under the kind.
+on:
+  workflow_call:
+    inputs:
+      matrix:
+        type: string
+        required: true
+      nightly:
+        description: "a nightly run: the fuzz corpus is kept between runs"
+        type: boolean
+        default: false
+      subject:
+        description: "the commit under test, checked out apart from the CI; empty: the tree the CI runs from"
+        type: string
+        default: ""
+# no permissions here: the caller decides (pipeline.yml lets the runners claim, gate.yml gives them nothing to write with)
+env:
+  GO_VERSION: "1.27.2"
+  GO_MUTANTS: github.com/P4suta/go-mutants/cmd/go-mutants@v0.0.0-20261021125843-e9c9682eed15
+  RUST_TOOLCHAIN: "1.99.1"
+  FUZZ_NIGHTLY: nightly-2026-10-17
+  PYTHONUNBUFFERED: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+  NAMESPACE: pq/${{ github.run_id }}-${{ github.run_attempt }}
+jobs:
+  run:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.matrix) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        if: ${{ inputs.subject != '' }}
+        with:
+          ref: ${{ inputs.subject }}
+          path: subject
+          persist-credentials: false
+      - if: ${{ inputs.subject != '' }}
+        run: echo "SUBJECT=$GITHUB_WORKSPACE/subject" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: stacks
+          path: ${{ runner.temp }}/stacks
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5.6.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: ./.github/actions/components
+      - uses: ./.github/actions/project
+      - name: Tools of the stack
+        run: bash ci/tools.sh ${{ matrix.stack }}
+      - if: ${{ matrix.stack == 'mutation-rust' || matrix.stack == 'faults' }}
+        uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b  # v2.91.15
+        with:
+          tool: cargo-mutants@27.1.0,cargo-nextest@0.9.155
+      - if: ${{ matrix.stack == 'fuzz-rust' || matrix.stack == 'faults' }}
+        uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b  # v2.91.15
+        with:
+          tool: cargo-fuzz@0.13.2
+      - if: ${{ matrix.stack == 'coverage' || matrix.stack == 'faults' }}
+        uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b  # v2.91.15
+        with:
+          tool: cargo-llvm-cov@0.9.1
+      - if: ${{ matrix.stack == 'supply' || matrix.stack == 'faults' }}
+        uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b  # v2.91.15
+        with:
+          tool: cargo-deny@0.22.3
+      - name: Fuzz corpus of earlier nights
+        if: ${{ inputs.nightly && startsWith(matrix.stack, 'fuzz-') }}
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cache/go-build/fuzz
+            rust/fuzz/corpus
+          key: fuzz-corpus-${{ matrix.stack }}-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            fuzz-corpus-${{ matrix.stack }}-${{ matrix.runner }}-
+            fuzz-corpus-${{ matrix.stack }}-
+      - name: Take from the stack until it is empty
+        env:
+          QUEUE_TOKEN: ${{ inputs.subject == '' && github.token || '' }}
+        run: >
+          python3 ci/pipeline.py run --stacks "$RUNNER_TEMP/stacks" --stack ${{ matrix.stack }} --runner ${{ matrix.runner }}
+          --namespace "$NAMESPACE" --out "$RUNNER_TEMP/results"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        if: ${{ always() }}
+        with:
+          name: results-${{ matrix.stack }}-${{ matrix.runner }}
+          path: ${{ runner.temp }}/results/
+          if-no-files-found: warn
+      - name: Inputs that broke a fuzz target
+        if: ${{ always() && startsWith(matrix.stack, 'fuzz-') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: fuzz-findings-${{ matrix.stack }}-${{ matrix.runner }}
+          path: |
+            go/testdata/fuzz/
+            rust/fuzz/artifacts/
+          if-no-files-found: ignore

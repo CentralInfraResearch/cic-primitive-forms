@@ -1,0 +1,21 @@
+name: project
+description: The pinned upstream repositories the tests and checks of this repository read, under upstream/.
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/upstream-pinned
+    - id: engine
+      shell: bash
+      run: |
+        echo "p5=$(sed -n 's/^commit //p' testdata/p5/engine-pin.txt)" >> "$GITHUB_OUTPUT"
+        echo "l2=$(sed -n 's/^commit //p' testdata/p5/l2-engine-pin.txt)" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      with:
+        repository: CentralInfraCore/cic-primitive-engine
+        ref: ${{ steps.engine.outputs.p5 }}
+        path: upstream/cic-primitive-engine
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      with:
+        repository: CentralInfraCore/cic-primitive-engine
+        ref: ${{ steps.engine.outputs.l2 }}
+        path: upstream/l2-engine

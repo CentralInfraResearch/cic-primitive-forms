@@ -1,0 +1,435 @@
+{
+ "go": {
+  "module": "go",
+  "package": ".",
+  "pattern": "./...",
+  "may_skip": [
+   "^TestDump[A-Za-z0-9]*(Outcomes|ForTheEngineMeasurement)$",
+   "TheRealEngine"
+  ],
+  "root_module": true
+ },
+ "data_paths": [
+  "testdata",
+  "corpus",
+  "go/testdata"
+ ],
+ "manifests": [
+  "go/go.mod",
+  "go/go.sum",
+  "rust/Cargo.toml",
+  "rust/Cargo.lock"
+ ],
+ "max_runners": 20,
+ "fuzz": {
+  "go": {
+   "access": "FuzzAccess",
+   "apply_defaults": "FuzzApplyDefaults",
+   "canonical": "FuzzCanonical",
+   "diff": "FuzzDiff",
+   "edit_scalar": "FuzzEditScalar",
+   "expand_collapse": "FuzzExpandCollapse",
+   "materialize": "FuzzMaterialize",
+   "normalize": "FuzzNormalize",
+   "parse": "FuzzParse",
+   "patch": "FuzzPatch",
+   "read_diff": "FuzzReadDiff",
+   "receipt": "FuzzReceipt",
+   "resolve_policy": "FuzzResolvePolicy",
+   "source_span": "FuzzSourceSpan",
+   "validate": "FuzzValidate"
+  },
+  "rust": {
+   "access": "access",
+   "canonical": "canonical",
+   "defaults": "defaults",
+   "diff": "diff",
+   "edit_scalar": "edit_scalar",
+   "expand": "expand",
+   "materialize": "materialize",
+   "normalize": "normalize",
+   "parse": "parse",
+   "patch": "patch",
+   "read_diff": "read_diff",
+   "receipt": "receipt",
+   "resolve": "resolve",
+   "source_span": "source_span",
+   "validate": "validate"
+  }
+ },
+ "differential": null,
+ "lints": {
+  "gofmt": {
+   "cwd": "go",
+   "cmd": [
+    "gofmt",
+    "-l",
+    "."
+   ],
+   "silent": true
+  },
+  "go-vet": {
+   "cwd": "go",
+   "cmd": [
+    "go",
+    "vet",
+    "./..."
+   ]
+  },
+  "rustfmt": {
+   "cwd": "rust",
+   "cmd": [
+    "cargo",
+    "fmt",
+    "--check"
+   ]
+  },
+  "clippy": {
+   "cwd": "rust",
+   "cmd": [
+    "cargo",
+    "clippy",
+    "--locked",
+    "--all-targets",
+    "--",
+    "-D",
+    "warnings"
+   ]
+  }
+ },
+ "seeded_files": null,
+ "mutation": {
+  "min_score": 0.9,
+  "all_below": 10
+ },
+ "second_engine": false,
+ "checks": [
+  {
+   "id": "parity-parse",
+   "weight": 90,
+   "run": "(\nset -e\nset -e\nP=\"$RUNNER_TEMP/parity\"\nmkdir -p \"$P\"\npython3 tools/parity/gen_inputs.py \"$P/in.hex\" --count 30000 --upstream \"$CIC_PRIMITIVES_ROOT\"\n(cd rust && PARITY_IN=\"$P/in.hex\" PARITY_OUT=\"$P/rust.jsonl\" cargo +\"$RUST_TOOLCHAIN\" test --locked --test parity_dump)\n(cd go && PARITY_IN=\"$P/in.hex\" PARITY_OUT=\"$P/go.jsonl\" go test -count=1 -run '^TestDumpParseOutcomes$' .)\npython3 tools/parity/compare.py \"$P/in.hex\" \"$P/rust.jsonl\" \"$P/go.jsonl\" --show 5 --allow testdata/p1/parity-known.txt\n# A gate that cannot fail proves nothing: break the outputs in the ways that must turn it red.\npython3 tools/parity/selftest.py \"$P/in.hex\" \"$P/rust.jsonl\" \"$P/go.jsonl\" testdata/p1/parity-known.txt\n)",
+   "paths": [
+    "testdata/",
+    "corpus/",
+    "go/parity_dump_test.go",
+    "rust/tests/parity_dump.rs"
+   ],
+   "reaches": [
+    "\\.TestDumpParseOutcomes$",
+    "^rust:tests/parity_dump::"
+   ]
+  },
+  {
+   "id": "parity-p3",
+   "weight": 90,
+   "run": "(\nset -e\nset -e\nP=\"$RUNNER_TEMP/parity-p3\"\nmkdir -p \"$P\"\npython3 tools/parity/gen_p3.py \"$P/in.jsonl\" --count 3000\n(cd rust && PARITY_P3_IN=\"$P/in.jsonl\" PARITY_P3_OUT=\"$P/rust.jsonl\" cargo +\"$RUST_TOOLCHAIN\" test --locked --test parity_p3_dump)\n(cd go && PARITY_P3_IN=\"$P/in.jsonl\" PARITY_P3_OUT=\"$P/go.jsonl\" go test -count=1 -run '^TestDumpP3Outcomes$' .)\npython3 tools/parity/compare_p3.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\" --show 5\npython3 tools/parity/selftest_p3.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\"\n)",
+   "paths": [
+    "testdata/",
+    "corpus/",
+    "go/parity_p3_dump_test.go",
+    "rust/tests/parity_p3_dump.rs"
+   ],
+   "reaches": [
+    "\\.TestDumpP3Outcomes$",
+    "^rust:tests/parity_p3_dump::"
+   ]
+  },
+  {
+   "id": "parity-edit",
+   "weight": 90,
+   "run": "(\nset -e\nset -e\nP=\"$RUNNER_TEMP/parity-edit\"\nmkdir -p \"$P\"\npython3 tools/parity/gen_edit.py \"$P/in.jsonl\" --count 3000\n(cd rust && PARITY_EDIT_IN=\"$P/in.jsonl\" PARITY_EDIT_OUT=\"$P/rust.jsonl\" cargo +\"$RUST_TOOLCHAIN\" test --locked --test parity_edit_dump)\n(cd go && PARITY_EDIT_IN=\"$P/in.jsonl\" PARITY_EDIT_OUT=\"$P/go.jsonl\" go test -count=1 -run '^TestDumpEditOutcomes$' .)\npython3 tools/parity/compare_edit.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\" --show 5\npython3 tools/parity/selftest_edit.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\"\n)",
+   "paths": [
+    "testdata/",
+    "corpus/",
+    "go/parity_edit_dump_test.go",
+    "rust/tests/parity_edit_dump.rs"
+   ],
+   "reaches": [
+    "\\.TestDumpEditOutcomes$",
+    "^rust:tests/parity_edit_dump::"
+   ]
+  },
+  {
+   "id": "parity-diff",
+   "weight": 90,
+   "run": "(\nset -e\nset -e\nP=\"$RUNNER_TEMP/parity-diff\"\nmkdir -p \"$P\"\npython3 tools/parity/diff_model.py --selftest\npython3 tools/parity/gen_diff.py \"$P/in.jsonl\" --count 3000\n(cd rust && PARITY_DIFF_IN=\"$P/in.jsonl\" PARITY_DIFF_OUT=\"$P/rust.jsonl\" cargo +\"$RUST_TOOLCHAIN\" test --locked --test parity_diff_dump)\n(cd go && PARITY_DIFF_IN=\"$P/in.jsonl\" PARITY_DIFF_OUT=\"$P/go.jsonl\" go test -count=1 -run '^TestDumpDiffOutcomes$' .)\npython3 tools/parity/compare_diff.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\" --show 5\npython3 tools/parity/selftest_diff.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\"\n)",
+   "paths": [
+    "testdata/",
+    "corpus/",
+    "go/parity_diff_dump_test.go",
+    "rust/tests/parity_diff_dump.rs"
+   ],
+   "reaches": [
+    "\\.TestDumpDiffOutcomes$",
+    "^rust:tests/parity_diff_dump::"
+   ]
+  },
+  {
+   "id": "parity-patch",
+   "weight": 90,
+   "run": "(\nset -e\nset -e\nP=\"$RUNNER_TEMP/parity-patch\"\nmkdir -p \"$P\"\npython3 tools/parity/gen_patch.py \"$P/in.jsonl\" --count 3000\n(cd rust && PARITY_PATCH_IN=\"$P/in.jsonl\" PARITY_PATCH_OUT=\"$P/rust.jsonl\" cargo +\"$RUST_TOOLCHAIN\" test --locked --test parity_patch_dump)\n(cd go && PARITY_PATCH_IN=\"$P/in.jsonl\" PARITY_PATCH_OUT=\"$P/go.jsonl\" go test -count=1 -run '^TestDumpPatchOutcomes$' .)\npython3 tools/parity/compare_patch.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\" --show 5\npython3 tools/parity/selftest_patch.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\"\n)",
+   "paths": [
+    "testdata/",
+    "corpus/",
+    "go/parity_patch_dump_test.go",
+    "rust/tests/parity_patch_dump.rs"
+   ],
+   "reaches": [
+    "\\.TestDumpPatchOutcomes$",
+    "^rust:tests/parity_patch_dump::"
+   ]
+  },
+  {
+   "id": "parity-diffread",
+   "weight": 90,
+   "run": "(\nset -e\nset -e\nP=\"$RUNNER_TEMP/parity-diffread\"\nmkdir -p \"$P\"\npython3 tools/parity/gen_diffread.py \"$P/in.jsonl\" --count 20000\n(cd rust && PARITY_DIFFREAD_IN=\"$P/in.jsonl\" PARITY_DIFFREAD_OUT=\"$P/rust.jsonl\" cargo +\"$RUST_TOOLCHAIN\" test --locked --test parity_diffread_dump)\n(cd go && PARITY_DIFFREAD_IN=\"$P/in.jsonl\" PARITY_DIFFREAD_OUT=\"$P/go.jsonl\" go test -count=1 -run '^TestDumpDiffReadOutcomes$' .)\npython3 tools/parity/compare_diffread.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\" --show 5\npython3 tools/parity/selftest_diffread.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\"\n)",
+   "paths": [
+    "testdata/",
+    "corpus/",
+    "go/parity_diffread_dump_test.go",
+    "rust/tests/parity_diffread_dump.rs"
+   ],
+   "reaches": [
+    "\\.TestDumpDiffReadOutcomes$",
+    "^rust:tests/parity_diffread_dump::"
+   ]
+  },
+  {
+   "id": "parity-canonical",
+   "weight": 90,
+   "run": "(\nset -e\nset -e\nP=\"$RUNNER_TEMP/parity-canonical\"\nmkdir -p \"$P\"\npython3 tools/parity/gen_canonical.py \"$P/in.jsonl\" --count 20000\n(cd rust && PARITY_CANONICAL_IN=\"$P/in.jsonl\" PARITY_CANONICAL_OUT=\"$P/rust.jsonl\" cargo +\"$RUST_TOOLCHAIN\" test --locked --test parity_canonical_dump)\n(cd go && PARITY_CANONICAL_IN=\"$P/in.jsonl\" PARITY_CANONICAL_OUT=\"$P/go.jsonl\" go test -count=1 -run '^TestDumpCanonicalOutcomes$' .)\npython3 tools/parity/compare_canonical.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\" --show 5\npython3 tools/parity/selftest_canonical.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\"\n)",
+   "paths": [
+    "testdata/",
+    "corpus/",
+    "go/parity_canonical_dump_test.go",
+    "rust/tests/parity_canonical_dump.rs"
+   ],
+   "reaches": [
+    "\\.TestDumpCanonicalOutcomes$",
+    "^rust:tests/parity_canonical_dump::"
+   ]
+  },
+  {
+   "id": "parity-materialize",
+   "weight": 90,
+   "run": "(\nset -e\nset -e\nP=\"$RUNNER_TEMP/parity-materialize\"\nmkdir -p \"$P\"\npython3 tools/parity/gen_materialize.py \"$P/in.jsonl\" --count 6000\n(cd rust && PARITY_MATERIALIZE_IN=\"$P/in.jsonl\" PARITY_MATERIALIZE_OUT=\"$P/rust.jsonl\" cargo +\"$RUST_TOOLCHAIN\" test --locked --test parity_materialize_dump)\n(cd go && PARITY_MATERIALIZE_IN=\"$P/in.jsonl\" PARITY_MATERIALIZE_OUT=\"$P/go.jsonl\" go test -count=1 -run '^TestDumpMaterializeOutcomes$' .)\npython3 tools/parity/compare_materialize.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\" --show 5\npython3 tools/parity/selftest_materialize.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\"\nfor l in rust go; do\n  cargo +\"$RUST_TOOLCHAIN\" run --locked -q --manifest-path tools/p5/engine-harness-rust/Cargo.toml -- differential \"$P/in.jsonl\" \"$P/$l.jsonl\"\n  (cd tools/p5/engine-harness-go && go run . differential \"$P/in.jsonl\" \"$P/$l.jsonl\")\ndone\n)",
+   "paths": [
+    "testdata/",
+    "corpus/",
+    "go/parity_materialize_dump_test.go",
+    "rust/tests/parity_materialize_dump.rs"
+   ],
+   "reaches": [
+    "\\.TestDumpMaterializeOutcomes$",
+    "^rust:tests/parity_materialize_dump::"
+   ]
+  },
+  {
+   "id": "parity-receipt",
+   "weight": 90,
+   "run": "(\nset -e\nset -e\nP=\"$RUNNER_TEMP/parity-receipt\"\nmkdir -p \"$P\"\npython3 tools/parity/gen_materialize.py \"$P/in.jsonl\" --count 6000\n(cd rust && PARITY_RECEIPT_IN=\"$P/in.jsonl\" PARITY_RECEIPT_OUT=\"$P/rust.jsonl\" cargo +\"$RUST_TOOLCHAIN\" test --locked --test parity_receipt_dump)\n(cd go && PARITY_RECEIPT_IN=\"$P/in.jsonl\" PARITY_RECEIPT_OUT=\"$P/go.jsonl\" go test -count=1 -run '^TestDumpReceiptOutcomes$' .)\npython3 tools/parity/compare_receipt.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\" --show 5\npython3 tools/parity/selftest_receipt.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\"\nfor l in rust go; do\n  cargo +\"$RUST_TOOLCHAIN\" run --locked -q --manifest-path tools/p5/engine-harness-rust/Cargo.toml -- receipt-differential \"$P/in.jsonl\" \"$P/$l.jsonl\" \"cic-primitive-forms-$l\"\n  (cd tools/p5/engine-harness-go && go run . receipt-differential \"$P/in.jsonl\" \"$P/$l.jsonl\" \"cic-primitive-forms-$l\")\ndone\n)",
+   "paths": [
+    "testdata/",
+    "corpus/",
+    "go/parity_receipt_dump_test.go",
+    "rust/tests/parity_receipt_dump.rs"
+   ],
+   "reaches": [
+    "\\.TestDumpReceiptOutcomes$",
+    "^rust:tests/parity_receipt_dump::"
+   ]
+  },
+  {
+   "id": "parity-receipt-fuzz",
+   "weight": 90,
+   "run": "(\nset -e\nset -e\nP=\"$RUNNER_TEMP/fuzz-receipt\"\nmkdir -p \"$P\"\n(cd rust && CIC_FUZZ_RECEIPT_DUMP_DIR=\"$P\" cargo +\"$RUST_TOOLCHAIN\" test --locked --test receipt_fuzz_seeds)\n(cd go && CIC_FUZZ_RECEIPT_DUMP_DIR=\"$P\" go test -count=1 -run '^TestReceiptFuzzSeeds$' .)\npython3 tools/parity/compare_receipt_fuzz.py \"$P\" --show 5\nfor l in rust go; do\n  cargo +\"$RUST_TOOLCHAIN\" run --locked -q --manifest-path tools/p5/engine-harness-rust/Cargo.toml -- receipt-differential \"$P/$l.in.jsonl\" \"$P/$l.jsonl\" \"cic-primitive-forms-$l\"\n  (cd tools/p5/engine-harness-go && go run . receipt-differential \"$P/$l.in.jsonl\" \"$P/$l.jsonl\" \"cic-primitive-forms-$l\")\ndone\n)",
+   "paths": [
+    "testdata/",
+    "corpus/",
+    "go/receipt_fuzz_test.go",
+    "rust/tests/receipt_fuzz_seeds.rs"
+   ],
+   "reaches": [
+    "\\.TestReceiptFuzzSeeds$",
+    "^rust:tests/receipt_fuzz_seeds::"
+   ]
+  },
+  {
+   "id": "parity-end-to-end",
+   "weight": 90,
+   "run": "(\nset -e\nset -e\nP=\"$RUNNER_TEMP/e2e\"\nmkdir -p \"$P\"\npython3 tools/p5/end_to_end_cases.py\n(cd rust && CIC_E2E_DUMP=\"$P/rust.e2e.jsonl\" cargo +\"$RUST_TOOLCHAIN\" test --locked --test receipt_end_to_end)\n(cd go && CIC_E2E_DUMP=\"$P/go.e2e.jsonl\" go test -count=1 -run 'EndToEnd' .)\npython3 tools/parity/check_receipt_e2e.py \"$P\"\nfor l in rust go; do\n  cargo +\"$RUST_TOOLCHAIN\" run --locked -q --manifest-path tools/p5/engine-harness-rust/Cargo.toml -- end-to-end \"$P/$l.e2e.jsonl\" \"cic-primitive-forms-$l\"\n  (cd tools/p5/engine-harness-go && go run . end-to-end \"$P/$l.e2e.jsonl\" \"cic-primitive-forms-$l\")\ndone\n)",
+   "paths": [
+    "testdata/",
+    "corpus/",
+    "go/receipt_end_to_end_test.go",
+    "rust/tests/receipt_end_to_end.rs"
+   ],
+   "reaches": [
+    "_test\\.TestEndToEnd",
+    "^rust:tests/receipt_end_to_end::"
+   ]
+  },
+  {
+   "id": "edit-proof-rust",
+   "weight": 90,
+   "run": "(\nset -e\nexport LANGUAGE=\"rust\"\nset -e\nP=\"$RUNNER_TEMP/edit-proof\"\nmkdir -p \"$P\"\npython3 tools/parity/gen_edit.py \"$P/in.jsonl\" --count 3000\n(cd rust && PARITY_EDIT_IN=\"$P/in.jsonl\" PARITY_EDIT_OUT=\"$P/rust.jsonl\" cargo +\"$RUST_TOOLCHAIN\" test --locked --test parity_edit_dump)\n(cd go && PARITY_EDIT_IN=\"$P/in.jsonl\" PARITY_EDIT_OUT=\"$P/go.jsonl\" go test -count=1 -run '^TestDumpEditOutcomes$' .)\npython3 tools/parity/edit_proof.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\" --lang \"$LANGUAGE\"\n)",
+   "paths": [
+    "testdata/",
+    "corpus/",
+    "go/parity_edit_dump_test.go",
+    "rust/tests/parity_edit_dump.rs"
+   ],
+   "reaches": [
+    "\\.TestDumpEditOutcomes$",
+    "^rust:tests/parity_edit_dump::"
+   ]
+  },
+  {
+   "id": "edit-proof-go",
+   "weight": 90,
+   "run": "(\nset -e\nexport LANGUAGE=\"go\"\nset -e\nP=\"$RUNNER_TEMP/edit-proof\"\nmkdir -p \"$P\"\npython3 tools/parity/gen_edit.py \"$P/in.jsonl\" --count 3000\n(cd rust && PARITY_EDIT_IN=\"$P/in.jsonl\" PARITY_EDIT_OUT=\"$P/rust.jsonl\" cargo +\"$RUST_TOOLCHAIN\" test --locked --test parity_edit_dump)\n(cd go && PARITY_EDIT_IN=\"$P/in.jsonl\" PARITY_EDIT_OUT=\"$P/go.jsonl\" go test -count=1 -run '^TestDumpEditOutcomes$' .)\npython3 tools/parity/edit_proof.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\" --lang \"$LANGUAGE\"\n)",
+   "paths": [
+    "testdata/",
+    "corpus/",
+    "go/parity_edit_dump_test.go",
+    "rust/tests/parity_edit_dump.rs"
+   ],
+   "reaches": [
+    "\\.TestDumpEditOutcomes$",
+    "^rust:tests/parity_edit_dump::"
+   ]
+  },
+  {
+   "id": "diff-proof-rust",
+   "weight": 90,
+   "run": "(\nset -e\nexport LANGUAGE=\"rust\"\nset -e\nP=\"$RUNNER_TEMP/diff-proof\"\nmkdir -p \"$P\"\npython3 tools/parity/gen_diff.py \"$P/in.jsonl\" --count 3000\n(cd rust && PARITY_DIFF_IN=\"$P/in.jsonl\" PARITY_DIFF_OUT=\"$P/rust.jsonl\" cargo +\"$RUST_TOOLCHAIN\" test --locked --test parity_diff_dump)\n(cd go && PARITY_DIFF_IN=\"$P/in.jsonl\" PARITY_DIFF_OUT=\"$P/go.jsonl\" go test -count=1 -run '^TestDumpDiffOutcomes$' .)\npython3 tools/parity/diff_proof.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\" --lang \"$LANGUAGE\"\n)",
+   "paths": [
+    "testdata/",
+    "corpus/",
+    "go/parity_diff_dump_test.go",
+    "rust/tests/parity_diff_dump.rs"
+   ],
+   "reaches": [
+    "\\.TestDumpDiffOutcomes$",
+    "^rust:tests/parity_diff_dump::"
+   ]
+  },
+  {
+   "id": "diff-proof-go",
+   "weight": 90,
+   "run": "(\nset -e\nexport LANGUAGE=\"go\"\nset -e\nP=\"$RUNNER_TEMP/diff-proof\"\nmkdir -p \"$P\"\npython3 tools/parity/gen_diff.py \"$P/in.jsonl\" --count 3000\n(cd rust && PARITY_DIFF_IN=\"$P/in.jsonl\" PARITY_DIFF_OUT=\"$P/rust.jsonl\" cargo +\"$RUST_TOOLCHAIN\" test --locked --test parity_diff_dump)\n(cd go && PARITY_DIFF_IN=\"$P/in.jsonl\" PARITY_DIFF_OUT=\"$P/go.jsonl\" go test -count=1 -run '^TestDumpDiffOutcomes$' .)\npython3 tools/parity/diff_proof.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\" --lang \"$LANGUAGE\"\n)",
+   "paths": [
+    "testdata/",
+    "corpus/",
+    "go/parity_diff_dump_test.go",
+    "rust/tests/parity_diff_dump.rs"
+   ],
+   "reaches": [
+    "\\.TestDumpDiffOutcomes$",
+    "^rust:tests/parity_diff_dump::"
+   ]
+  },
+  {
+   "id": "patch-proof-rust",
+   "weight": 90,
+   "run": "(\nset -e\nexport LANGUAGE=\"rust\"\nset -e\nP=\"$RUNNER_TEMP/patch-proof\"\nmkdir -p \"$P\"\npython3 tools/parity/gen_patch.py \"$P/in.jsonl\" --count 3000\n(cd rust && PARITY_PATCH_IN=\"$P/in.jsonl\" PARITY_PATCH_OUT=\"$P/rust.jsonl\" cargo +\"$RUST_TOOLCHAIN\" test --locked --test parity_patch_dump)\n(cd go && PARITY_PATCH_IN=\"$P/in.jsonl\" PARITY_PATCH_OUT=\"$P/go.jsonl\" go test -count=1 -run '^TestDumpPatchOutcomes$' .)\npython3 tools/parity/patch_proof.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\" --lang \"$LANGUAGE\"\n)",
+   "paths": [
+    "testdata/",
+    "corpus/",
+    "go/parity_patch_dump_test.go",
+    "rust/tests/parity_patch_dump.rs"
+   ],
+   "reaches": [
+    "\\.TestDumpPatchOutcomes$",
+    "^rust:tests/parity_patch_dump::"
+   ]
+  },
+  {
+   "id": "patch-proof-go",
+   "weight": 90,
+   "run": "(\nset -e\nexport LANGUAGE=\"go\"\nset -e\nP=\"$RUNNER_TEMP/patch-proof\"\nmkdir -p \"$P\"\npython3 tools/parity/gen_patch.py \"$P/in.jsonl\" --count 3000\n(cd rust && PARITY_PATCH_IN=\"$P/in.jsonl\" PARITY_PATCH_OUT=\"$P/rust.jsonl\" cargo +\"$RUST_TOOLCHAIN\" test --locked --test parity_patch_dump)\n(cd go && PARITY_PATCH_IN=\"$P/in.jsonl\" PARITY_PATCH_OUT=\"$P/go.jsonl\" go test -count=1 -run '^TestDumpPatchOutcomes$' .)\npython3 tools/parity/patch_proof.py \"$P/in.jsonl\" \"$P/rust.jsonl\" \"$P/go.jsonl\" --lang \"$LANGUAGE\"\n)",
+   "paths": [
+    "testdata/",
+    "corpus/",
+    "go/parity_patch_dump_test.go",
+    "rust/tests/parity_patch_dump.rs"
+   ],
+   "reaches": [
+    "\\.TestDumpPatchOutcomes$",
+    "^rust:tests/parity_patch_dump::"
+   ]
+  },
+  {
+   "id": "corpus",
+   "weight": 60,
+   "run": "(\nset -e\nmake corpus\n)\n(\nset -e\nmake coverage\n)\n(\nset -e\nmake grammar-selftest\n)\n(\nset -e\npython3 tools/grammar_identity.py verify --pins corpus/pins.yaml --repo \"$CIC_PRIMITIVES_ROOT\"\n)"
+  },
+  {
+   "id": "docgate",
+   "weight": 60,
+   "run": "(\nset -e\nexport RUSTUP_TOOLCHAIN=\"1.99.1\"\npython3 -m unittest discover -s tools/docgate -p \"test_*.py\" -v\n)\n(\nset -e\nexport RUSTUP_TOOLCHAIN=\"1.99.1\"\npython3 tools/docgate/docgate.py\n)"
+  },
+  {
+   "id": "l2-engine",
+   "weight": 90,
+   "run": "mkdir -p \"$RUNNER_TEMP/l2\"\n(\nset -e\nset -eu\n(cd upstream/l2-engine/go && CGO_ENABLED=0 go build -trimpath -o \"$RUNNER_TEMP/l2/cic-primitive-eval\" ./cmd/cic-primitive-eval)\ntest -x \"$RUNNER_TEMP/l2/cic-primitive-eval\"\n\"$RUNNER_TEMP/l2/cic-primitive-eval\" -version\n)\n(\nset -e\ncd go\nexport CIC_ENGINE_REQUIRED=\"1\"\nset -eu\nexport CIC_ENGINE_BIN=\"$RUNNER_TEMP/l2/cic-primitive-eval\" CIC_KEYED_DUMP=\"$RUNNER_TEMP/l2/keyed-dump.jsonl\"\ngo test -count=1 -v -run 'TheRealEngine|DumpKeyedReceipts' ./... | tee \"$RUNNER_TEMP/l2/l2.log\"\n! grep -q -- '--- SKIP' \"$RUNNER_TEMP/l2/l2.log\"\ngrep -q -- '--- PASS: TestTheKeyedMaterializationOfTheSharedCasesIsEvaluatedByTheRealEngine' \"$RUNNER_TEMP/l2/l2.log\"\ngrep -q -- '--- PASS: TestDumpKeyedReceiptsForTheEngineMeasurement' \"$RUNNER_TEMP/l2/l2.log\"\ntest \"$(wc -l < \"$RUNNER_TEMP/l2/keyed-dump.jsonl\")\" -eq 7\n)\n(\nset -e\ncd tools/p5/engine-keyed-go\ngo run . \"$RUNNER_TEMP/l2/keyed-dump.jsonl\"\n)\n(\nset -e\ncd go\nexport CIC_ENGINE_REQUIRED=\"1\"\nset -u\nif CIC_ENGINE_BIN= go test -count=1 -run TheRealEngine ./... ; then echo \"the L2 test passed without an evaluator\"; exit 1; fi\n)"
+  },
+  {
+   "id": "engine-rust",
+   "weight": 120,
+   "run": "(\nset -e\npython3 tools/p5/engine_vectors.py --engine upstream/cic-primitive-engine\n)\n(\nset -e\ndiff -r upstream/cic-primitive-engine/conformance/differential/schema_identity testdata/p5/schema_identity\n)\n(\nset -e\npython3 tools/p5/materialize_cases.py\n)\n(\nset -e\npython3 tools/p5/receipt_cases.py\n)\n(\nset -e\npython3 tools/p5/receipt_fuzz_seeds.py\n)\n(\nset -e\ncargo +\"$RUST_TOOLCHAIN\" run --locked -q --manifest-path tools/p5/engine-harness-rust/Cargo.toml -- .\n)\n(\nset -e\ncargo +\"$RUST_TOOLCHAIN\" test --locked -q --manifest-path tools/p5/engine-harness-rust/Cargo.toml\n)"
+  },
+  {
+   "id": "engine-go",
+   "weight": 90,
+   "run": "(\nset -e\ncd tools/p5/engine-harness-go\ngo run . ../../..\n)\n(\nset -e\ncd tools/p5/engine-harness-go\ngo test ./...\n)\n(\nset -e\npython3 -W error::ResourceWarning -m unittest tools/test_mutation_exec.py\n)"
+  },
+  {
+   "id": "go-race",
+   "weight": 120,
+   "run": "(\nset -e\ncd go\ngo test -race -count=1 -rapid.checks=1000 ./...\n)",
+   "paths": [
+    "testdata/",
+    "corpus/",
+    "go/"
+   ]
+  },
+  {
+   "id": "gate-selftest",
+   "weight": 30,
+   "run": "(\nset -e\npython3 tools/quality_gate.py selftest\n)\n(\nset -e\npython3 -W error::ResourceWarning -m unittest tools/test_shard_plan.py\n)\n(\nset -e\npython3 -W error::ResourceWarning -m unittest tools/test_cached_tool.py\n)\n(\nset -e\npython3 -W error::ResourceWarning -m unittest tools/test_diff_gate.py\n)\n(\nset -e\npython3 -W error::ResourceWarning -m unittest tools/test_shard_count.py\n)\n(\nset -e\npython3 -W error::ResourceWarning -m unittest tools/test_fuzz_matrix.py\n)\n(\nset -e\npython3 -W error::ResourceWarning -m unittest tools/test_seeded_select.py\n)\n(\nset -e\npython3 -W error::ResourceWarning -m unittest tools/test_nightly_last_full.py\n)\n(\nset -e\npython3 -W error::ResourceWarning -m unittest tools/p5/test_engine_vectors.py\n)\n(\nset -e\npython3 -W error::ResourceWarning -m unittest tools/parity/test_gen_canonical.py\n)\n(\nset -e\npython3 -W error::ResourceWarning -m unittest tools/parity/test_gen_materialize.py\n)\n(\nset -e\npython3 tools/p5/engine_vectors.py --own\n)\n(\nset -e\npython3 -W error::ResourceWarning -m unittest tools/p5/test_materialize_cases.py\n)\n(\nset -e\npython3 -W error::ResourceWarning -m unittest tools/p5/test_receipt_cases.py\n)\n(\nset -e\npython3 -W error::ResourceWarning -m unittest tools/parity/test_compare_receipt_fuzz.py\n)\n(\nset -e\npython3 -W error::ResourceWarning -m unittest tools/parity/test_check_receipt_e2e.py\n)\n(\nset -e\npython3 -W error::ResourceWarning -m unittest tools/p5/test_closeout_check.py\n)\n(\nset -e\npython3 tools/p5/closeout_check.py\n)"
+  },
+  {
+   "id": "evidence-selftest",
+   "weight": 260,
+   "run": "(\nset -e\npython3 tools/test-evidence/evidence.py pins\n)\n(\nset -e\npython3 tools/test-evidence/evidence.py selftest\n)\n(\nset -e\npython3 tools/test-evidence/seeded.py --parallel 4\n)"
+  },
+  {
+   "id": "branchcov-qualification",
+   "weight": 120,
+   "run": "rustup toolchain install nightly-2026-10-17 --profile minimal --component llvm-tools-preview\nexport RUSTUP_TOOLCHAIN=nightly-2026-10-17\ncargo install --locked cargo-llvm-cov --version 0.9.1\n(\nset -e\ncd tools/branchcov/go && go test -count=1 ./...\n)\n(\nset -e\ncd tools/branchcov/rust && cargo test --locked\n)\n(\nset -e\npython3 tools/branchcov/test_failclosed.py\n)\n(\nset -e\npython3 tools/branchcov/test_failclosed_rust.py\n)\n(\nset -e\npython3 tools/branchcov/qualify.py --llvm\n)",
+   "paths": [
+    "tools/branchcov/",
+    "tools/coverage_gate.py",
+    "coverage/"
+   ]
+  },
+  {
+   "id": "c0-mutant-id",
+   "weight": 30,
+   "run": "cd tools/c0/mutid\n(\nset -e\ngo vet ./...\n)\n(\nset -e\ngo test -count=1 ./...\n)\n(\nset -e\ngo build ./...\n)",
+   "paths": [
+    "tools/c0/"
+   ]
+  },
+  {
+   "id": "branch-coverage-red-proof",
+   "weight": 180,
+   "run": "rustup toolchain install nightly-2026-10-17 --profile minimal --component llvm-tools-preview\nexport RUSTUP_TOOLCHAIN=nightly-2026-10-17 CIC_FORMS_ROOT=\"$PWD\"\nmkdir -p \"$RUNNER_TEMP/bc\"\n(\nset -e\nmkdir -p \"$RUNNER_TEMP/bc\"\n(cd tools/branchcov/go && go build -o \"$RUNNER_TEMP/bc/gobranch\" ./cmd/gobranch)\n(cd tools/branchcov/rust && CARGO_TARGET_DIR=\"$RUNNER_TEMP/bc/rt\" cargo build --release --locked)\n)\n(\nBC=\"$RUNNER_TEMP/bc\"\nCOMMIT=$(git rev-parse HEAD)\n(cd go && GOFLAGS='-run=^TestTheDefaultLimitsAreThePublishedOnes$' \"$BC/gobranch\" run -C . -o \"$BC/go-reduced.json\")\nCARGO_TARGET_DIR=\"$BC/rust-sample\" \"$BC/rt/release/rustbranch\" run --dir rust --out \"$BC/rust-reduced.json\" -- --test behaviour\nfor l in go rust; do\n  python3 tools/branchcov/adapter.py $l --run \"$BC/$l-reduced.json\" --root . --module-dir $l \\\n    --scope coverage/scope.yaml --commit \"$COMMIT\" --out \"$BC/$l-reduced-report.json\"\ndone\nset +e\nOUT=$(python3 tools/coverage_gate.py check --root . --scope coverage/scope.yaml --tools coverage/tools.yaml \\\n  --commit \"$COMMIT\" --report rust=\"$BC/rust-reduced-report.json\" --report go=\"$BC/go-reduced-report.json\")\nRC=$?\necho \"$OUT\"\ntest \"$RC\" -eq 1\necho \"$OUT\" | grep -q \"FAIL rust BELOW_THRESHOLD\"\necho \"$OUT\" | grep -q \"FAIL go BELOW_THRESHOLD\"\n)"
+  }
+ ],
+ "fuzz_seconds": 60,
+ "stack_runners": {
+  "mutation-go": 10
+ }
+}
