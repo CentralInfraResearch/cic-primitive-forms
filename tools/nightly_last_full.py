@@ -49,6 +49,7 @@ def main():
     except (subprocess.CalledProcessError, OSError, ValueError, KeyError) as e:
         print("the last FULL could not be read (%s): the FULL runs" % e, file=sys.stderr)
         print("run=true")
+        print("baseline_sha=")
         return 0
     if last is None:
         print("no earlier nightly ran the FULL: it runs", file=sys.stderr)
@@ -57,6 +58,7 @@ def main():
     else:
         print("the last FULL measured %s, main is at %s: the FULL runs" % (last, a.head), file=sys.stderr)
     print("run=%s" % ("false" if last == a.head else "true"))
+    print("baseline_sha=%s" % (last or ""))
     return 0
 
 

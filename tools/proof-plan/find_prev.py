@@ -30,32 +30,39 @@ def prefer_main(runs):
     return sorted(newest_first, key=lambda r: trust_of(r) != "main")   # a stable sort: the order by time stays inside each group
 
 
-def pick(runs, is_ancestor):
+def pick(runs, is_ancestor, allow_failed=False):
     """The first run (newest first) whose head commit is an ancestor of the head. Pure."""
     for r in runs:
-        if r.get("conclusion") in (None, "success") and is_ancestor(r["headSha"]):
+        if (allow_failed or r.get("conclusion") in (None, "success")) and is_ancestor(r["headSha"]):
             return r
     return None
 
 
-def locate(directory):
-    """Make `evidence.json` sit at the root of `directory`: upload-artifact keeps the common parent of several paths, so an artifact can hold
-    it in a subdirectory (out/evidence.json). True if it is there afterwards."""
-    root = os.path.join(directory, "evidence.json")
+def locate(directory, filename="evidence.json"):
+    """Make a named artifact member sit at the root: upload-artifact may retain a subdirectory prefix."""
+    root = os.path.join(directory, filename)
     if os.path.exists(root):
         return True
     for base, _dirs, files in os.walk(directory):
-        if "evidence.json" in files:
-            shutil.copy(os.path.join(base, "evidence.json"), root)
+        if filename in files:
+            shutil.copy(os.path.join(base, filename), root)
+            if filename == "graph-cache.json":
+                # Graph-cache verification expects the two byte-bound graph files beside its manifest.
+                for member in ("go-graph.json", "rust-graph.json"):
+                    for child_base, _child_dirs, child_files in os.walk(directory):
+                        if member in child_files:
+                            shutil.copy(os.path.join(child_base, member), os.path.join(directory, member))
+                            break
             return True
     return False
 
 
 def main():
-    """List the successful runs of the branches, take the first (main first, newest first) whose commit is an ancestor of --head
+    """List runs of the branches, take the first (main first, newest first) whose commit is an ancestor of --head
     and whose `proof-evidence` artifact downloads, and write it to --out with a source.json (run, commit, branch, event, trust).
 
-    Prints the commit used; an expired or missing artifact moves on to the next candidate. Always returns 0."""
+    Prints the commit used; an expired or missing artifact moves on to the next candidate. Always returns 0. Failed runs are considered only
+    when `--allow-failed` is explicitly used for a non-test artifact whose own manifest is verified by the caller."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", required=True)
     ap.add_argument("--workflow", required=True)
@@ -64,10 +71,14 @@ def main():
     ap.add_argument("--limit", type=int, default=40)
     ap.add_argument("--branch", action="append")
     ap.add_argument("--sha", help="only the run of exactly this commit (the evidence at the commit an earlier result was obtained on)")
+    ap.add_argument("--artifact", default="proof-evidence", help="artifact name to download (default: proof-evidence)")
+    ap.add_argument("--file", default="evidence.json", help="required member to locate in the downloaded artifact")
+    ap.add_argument("--status", choices=("success", "completed"), default="success")
+    ap.add_argument("--allow-failed", action="store_true", help="allow completed failed runs; only appropriate for integrity-verified non-test artifacts")
     a = ap.parse_args()
     runs = []
     for branch in a.branch or ["main"]:
-        ls = subprocess.run(["gh", "run", "list", "--repo", a.repo, "--workflow", a.workflow, "--branch", branch, "--status", "success",
+        ls = subprocess.run(["gh", "run", "list", "--repo", a.repo, "--workflow", a.workflow, "--branch", branch, "--status", a.status,
                              "--limit", str(a.limit), "--json", "databaseId,headSha,conclusion,createdAt,headBranch,event"], capture_output=True, text=True)
         if ls.returncode:
             print("no run list for %s (%s)" % (branch, ls.stderr.strip()[:200]), file=sys.stderr)
@@ -78,13 +89,13 @@ def main():
         runs = [r for r in runs if r["headSha"] == a.sha]
     anc = lambda sha: subprocess.run(["git", "merge-base", "--is-ancestor", sha, a.head], capture_output=True).returncode == 0
     for _ in range(len(runs)):
-        r = pick(runs, anc)
+        r = pick(runs, anc, a.allow_failed)
         if r is None:
             break
         os.makedirs(a.out, exist_ok=True)
-        d = subprocess.run(["gh", "run", "download", str(r["databaseId"]), "--repo", a.repo, "-n", "proof-evidence", "-D", a.out],
+        d = subprocess.run(["gh", "run", "download", str(r["databaseId"]), "--repo", a.repo, "-n", a.artifact, "-D", a.out],
                            capture_output=True, text=True)
-        if d.returncode == 0 and locate(a.out):
+        if d.returncode == 0 and locate(a.out, a.file):
             json.dump({"run_id": r["databaseId"], "head_sha": r["headSha"], "branch": r.get("headBranch"), "event": r.get("event"),
                        "trust": trust_of(r)}, open(os.path.join(a.out, "source.json"), "w"))
             print(r["headSha"])

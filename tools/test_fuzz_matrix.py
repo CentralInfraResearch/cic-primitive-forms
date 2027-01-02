@@ -41,6 +41,15 @@ class Matrix(unittest.TestCase):
     def test_the_shared_corpus_runs_both(self):
         self.assertEqual(langs(fm.matrix("diff", changed=["corpus/edit/vectors.yaml"])[0]), ["go", "rust"])
 
+    def test_build_and_lock_changes_run_all_targets_of_the_language(self):
+        for path in ("go/go.mod", "go/go.sum", "go/go.work", "go/go.work.sum"):
+            out, _ = fm.matrix("diff", changed=[path])
+            self.assertEqual(out, [{"lang": "go", "name": name} for name in fm.GO_TARGETS], path)
+        for path in ("rust/Cargo.toml", "rust/Cargo.lock", "rust/fuzz/Cargo.toml", "rust/fuzz/Cargo.lock",
+                     ".cargo/config.toml", "rust/.cargo/config.toml"):
+            out, _ = fm.matrix("diff", changed=[path])
+            self.assertEqual(out, [{"lang": "rust", "name": name} for name in fm.RUST_TARGETS], path)
+
 
 class TheTablesAreTheCode(unittest.TestCase):
     """A target added to the code and not to the table (or the reverse) would silently never run in diff mode."""

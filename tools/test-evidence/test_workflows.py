@@ -301,8 +301,9 @@ class ShardPlanTests(unittest.TestCase):
         self.assertNotIn("RUST_SHARDS: 6", self.text)
 
     def test_the_gate_wants_the_plan_to_have_succeeded_in_full_and_skipped_in_diff(self):
-        self.assertIn('fast_not && test "$PLAN" = success', self.text)      # the classic full; the fast full has no plan
-        self.assertIn('diff) fast_not && test "$PLAN" = skipped', self.text)
+        self.assertIn('full)', self.text)
+        self.assertIn('test "$PLAN" = success', self.text)
+        self.assertIn('diff) test "$PLAN" = skipped', self.text)
 
 
 @unittest.skipIf(yaml is None, "no PyYAML")
@@ -319,7 +320,7 @@ class DiffShardTests(unittest.TestCase):
             self.assertIn("diff-plan", _needs(self.jobs[name]), name)
             self.assertEqual(self.jobs[name]["strategy"]["matrix"]["shard"], "${{ fromJSON(needs.diff-plan.outputs.%s_shards) }}" % lang, name)
         self.assertIn("diff-plan", _needs(self.jobs["quality"]))
-        self.assertIn('diff) fast_not && test "$PLAN" = skipped && test "$DIFF_PLAN" = success', self.text)
+        self.assertIn('diff) test "$PLAN" = skipped && test "$DIFF_PLAN" = success', self.text)
         self.assertIn('test "$DIFF_PLAN" = skipped && test "$DIFF_RUST" = skipped', self.text)   # and skipped in full
 
     def test_every_diff_shard_report_is_read_against_the_one_list(self):
@@ -380,13 +381,18 @@ class ChainReviewTests(unittest.TestCase):
 
 @unittest.skipIf(yaml is None, "no PyYAML")
 class EveryPullRequestTests(unittest.TestCase):
-    """#97: the checks of p1 are required on main, so p1 must report them on every pull request."""
+    """The proof-primary workflow reports the PR gate; the legacy full P1 is run sequentially by nightly."""
 
-    def test_p1_has_no_path_filter_on_pull_requests(self):
-        p1, _ = load("p1.yml")
-        triggers = p1[True] if True in p1 else p1["on"]   # PyYAML reads the key `on` as True
+    def test_proof_primary_has_no_path_filter_on_pull_requests(self):
+        proof, _ = load("p1-proof.yml")
+        triggers = proof[True] if True in proof else proof["on"]   # PyYAML reads the key `on` as True
         self.assertIn("pull_request", triggers)
         self.assertFalse((triggers["pull_request"] or {}).get("paths"))
+
+    def test_legacy_p1_does_not_run_in_parallel_on_pull_requests(self):
+        p1, _ = load("p1.yml")
+        triggers = p1[True] if True in p1 else p1["on"]
+        self.assertNotIn("pull_request", triggers)
 
 
 def _needs(job):
@@ -399,49 +405,78 @@ if __name__ == "__main__":
 
 
 @unittest.skipIf(yaml is None, "no PyYAML")
-class FastFullTests(unittest.TestCase):
-    """p1.yml (docs/FAST-FULL.md): the full run of a pull request is measured by cargo-gamma and go-mutants, the nightly FULL by the classic tools."""
-
-    FAST = ("fast-list", "fast-mutation-rust", "fast-mutation-go")
-    CLASSIC = ("plan", "quality-mutation-rust", "quality-mutation-go")
+class PlannerMutationRouteTests(unittest.TestCase):
+    """Full mutation jobs use the complete classic populations; Proof Planner narrows tests per mutant."""
 
     def setUp(self):
         self.p1, self.text = load("p1.yml")
         self.jobs = self.p1["jobs"]
 
-    def test_only_a_pull_request_in_full_mode_is_measured_by_the_fast_tools(self):
-        self.assertIn('[ "$mode" = full ] && [ "$EVENT" = pull_request ] && engine=fast', self.text)
-        for name in self.FAST:
-            self.assertEqual(self.jobs[name]["if"], "${{ needs.scope.outputs.engine == 'fast' }}", name)
-        for name in self.CLASSIC:
-            self.assertIn("mode == 'full' && needs.scope.outputs.engine == 'classic'", self.jobs[name]["if"], name)
+    def test_full_runs_use_classic_mutation_populations_and_have_no_fast_route(self):
+        self.assertIn("engine=classic", self.text)
+        self.assertNotIn("engine=fast", self.text)
+        for name in ("fast-list", "fast-mutation-rust", "fast-mutation-go"):
+            self.assertNotIn(name, self.jobs)
+        for name in ("plan", "quality-mutation-rust", "quality-mutation-go"):
+            self.assertIn("mode == 'full'", self.jobs[name]["if"], name)
+        for name in ("diff-plan", "diff-mutation-rust", "diff-mutation-go"):
+            self.assertEqual(self.jobs[name]["if"], "${{ needs.scope.outputs.mode == 'diff' }}", name)
 
-    def test_the_gate_reads_the_reports_of_the_engine_that_ran(self):
-        gate = next(st for st in self.jobs["quality"]["steps"] if st.get("name", "").startswith("Gate, the pull request's full run"))
-        self.assertIn("engine == 'fast'", gate["if"])
-        for flag in ("--gamma-reports", "--gamma-listed", "--gomutants-reports"):
-            self.assertIn(flag, gate["run"])
-        self.assertNotIn("--rust-mutants", gate["run"])
-        for name in self.FAST:
-            self.assertIn(name, _needs(self.jobs["quality"]), name)
-        # each engine must find the other's jobs skipped, not merely successful or absent
-        self.assertIn('fast_ran && test "$PLAN" = skipped', self.text)
-        self.assertIn('fast_not && test "$PLAN" = success', self.text)
+    def test_proof_workflow_routes_full_mutant_execution_through_one_planner_dag(self):
+        proof, _ = load("p1-proof.yml")
+        for name in ("quality-mutation-rust", "quality-mutation-go"):
+            job = proof["jobs"][name]
+            self.assertIn("proof-plan", _needs(job), name)
+            self.assertIn("mutation-dag.json", "\n".join(step.get("run", "") for step in job["steps"]), name)
+        planner, _ = load("proof-plan.yml")
+        steps = planner["jobs"]["plan"]["steps"]
+        preprocess = next(i for i, step in enumerate(steps) if "preprocessors emit" in step.get("name", ""))
+        plan = next(i for i, step in enumerate(steps) if step.get("name", "").startswith("Plan (decide"))
+        dag = next(i for i, step in enumerate(steps) if "unified mutation DAG" in step.get("name", ""))
+        self.assertLess(preprocess, plan)
+        self.assertLess(plan, dag)
+        self.assertIn('"$RUNNER_TEMP/preprocessed"', steps[preprocess]["run"])
+        self.assertIn("source-object-inventory.json", steps[dag]["run"])
+        self.assertIn("--inventory", steps[dag]["run"])
 
-    def test_every_shard_the_gate_expects_has_a_matrix_entry(self):
-        env = self.p1["env"]
-        self.assertEqual(self.jobs["fast-mutation-rust"]["strategy"]["matrix"]["shard"], list(range(int(env["GAMMA_SHARDS"]))))
-        self.assertEqual(self.jobs["fast-mutation-go"]["strategy"]["matrix"]["shard"], list(range(1, int(env["GOMUTANTS_SHARDS"]) + 1)))
-        self.assertIn('--shard-count "$GAMMA_SHARDS"', self.text)
-        self.assertIn('"$GOMUTANTS_SHARDS"', self.jobs["fast-mutation-go"]["steps"][-2]["run"])
+    def test_edit_diff_patch_proofs_share_one_exact_digest_bound_baseline(self):
+        producer = self.jobs["proof-baselines"]
+        self.assertIn("scope", _needs(producer))
+        self.assertIn("mode != 'light'", producer["if"])
+        producer_run = "\n".join(step.get("run", "") for step in producer["steps"])
+        for kind in ("edit", "diff", "patch"):
+            self.assertIn("gen_%s.py" % kind, producer_run)
+            self.assertIn("compare_%s.py" % kind, producer_run)
+            self.assertIn("selftest_%s.py" % kind, producer_run)
+        self.assertIn("baseline_bundle.py create", producer_run)
+        self.assertTrue(any(step.get("with", {}).get("name") == "proof-differential-baselines"
+                            for step in producer["steps"]))
 
-    def test_the_fast_tools_are_pinned_and_the_shard_report_must_exist(self):
-        self.assertIn("cargo-gamma@0.3.0", self.text)
-        self.assertRegex(self.text, r"go-mutants/cmd/go-mutants@v0\.0\.0-\d{14}-[0-9a-f]{12}")
-        for name in ("fast-mutation-rust", "fast-mutation-go"):
-            up = self.jobs[name]["steps"][-1]
-            self.assertEqual(up["with"]["if-no-files-found"], "error", name)    # a shard that wrote no report is red, never a smaller sample
-        self.assertNotIn("|| true", "\n".join(st.get("run", "") for st in self.jobs["fast-mutation-rust"]["steps"]))
+        for name, kind in (("edit-proof", "edit"), ("diff-proof", "diff"), ("patch-proof", "patch")):
+            job = self.jobs[name]
+            self.assertIn("proof-baselines", _needs(job))
+            run = "\n".join(step.get("run", "") for step in job["steps"])
+            self.assertIn("baseline_bundle.py verify", run)
+            self.assertIn("P=\"$RUNNER_TEMP/proof-baselines/%s\"" % kind, run)
+            self.assertNotIn("gen_%s.py" % kind, run)
+            go_setup = next(step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/setup-go@"))
+            rust_setup = next(step for step in job["steps"] if str(step.get("run", "")).startswith("rustup toolchain install"))
+            self.assertEqual(go_setup["if"], "${{ matrix.lang == 'go' }}")
+            self.assertEqual(rust_setup["if"], "${{ matrix.lang == 'rust' }}")
+
+        parity = "\n".join(step.get("run", "") for step in self.jobs["parity"]["steps"])
+        for kind in ("edit", "diff", "patch"):
+            self.assertNotIn("gen_%s.py" % kind, parity)
+
+    def test_classic_full_budget_reserves_the_concurrent_eight_shard_shadow(self):
+        planner = self.jobs["plan"]
+        run = next(st["run"] for st in planner["steps"] if st.get("id") == "c")
+        self.assertIn("--combined --reserved-shards 8 --rust-mutants", run)
+
+    def test_diff_phase_reserves_diff_gamma_inside_shared_ceiling(self):
+        planner = self.jobs["diff-plan"]
+        run = next(st["run"] for st in planner["steps"] if st.get("id") == "c")
+        self.assertIn("--combined --reserved-shards 1 --rust-mutants", run)
 
     def test_the_nightly_shadow_gates_nothing(self):
         shadow = self.jobs["shadow-gamma"]
@@ -449,33 +484,25 @@ class FastFullTests(unittest.TestCase):
         self.assertIn("engine == 'classic'", shadow["if"])
         self.assertNotIn("shadow-gamma", _needs(self.jobs["quality"]))
 
-    def test_the_seeded_proof_of_the_fast_full_weakens_the_tests_and_wants_both_scores_red(self):
-        proof = next(st for st in self.jobs["quality"]["steps"] if st.get("name", "").startswith("Seeded proof, weakened tests turn the mutation score red (cargo-gamma"))
-        self.assertIn("engine == 'fast'", proof["if"])
-        self.assertIn("--include-test subset", proof["run"])
-        self.assertIn("FAIL rust mutation score .*BELOW_THRESHOLD", proof["run"])
-        self.assertIn("FAIL go mutation score .*BELOW_THRESHOLD", proof["run"])
-
     def test_the_diff_gamma_is_a_shadow_that_runs_where_a_diff_is_measured(self):
         job = self.jobs["diff-gamma"]
         self.assertTrue(job["continue-on-error"])
-        self.assertEqual(job["if"], "${{ needs.scope.outputs.mode == 'diff' || needs.scope.outputs.engine == 'fast' }}")
+        self.assertEqual(job["if"], "${{ needs.scope.outputs.mode == 'diff' }}")
         self.assertNotIn("diff-gamma", _needs(self.jobs["quality"]))
         run = "\n".join(st.get("run", "") for st in job["steps"])
         self.assertIn("--in-diff", run)
         self.assertIn("--mutators all", run)
 
-    def test_the_full_run_of_a_pull_request_measures_its_diff_with_the_classic_tools_too(self):
-        # the evidence on the code a pull request changes is the one it always was; only the whole-tree measurement moves to the fast tools
-        both = "${{ needs.scope.outputs.mode == 'diff' || needs.scope.outputs.engine == 'fast' }}"
+    def test_diff_jobs_run_only_for_diff_mode(self):
+        only_diff = "${{ needs.scope.outputs.mode == 'diff' }}"
         for name in ("diff-plan", "diff-mutation-rust", "diff-mutation-go", "diff-gamma"):
-            self.assertEqual(self.jobs[name]["if"], both, name)
+            self.assertEqual(self.jobs[name]["if"], only_diff, name)
         gate = next(st for st in self.jobs["quality"]["steps"] if st.get("name", "").startswith("Gate, the diff"))
-        self.assertEqual(gate["if"], both)
+        self.assertEqual(gate["if"], only_diff)
         self.assertIn("--diff", gate["run"])
-        # and the gate wants them to have run, not merely not failed
-        self.assertIn('fast_ran && test "$PLAN" = skipped && test "$FULL_RUST" = skipped && test "$FULL_GO" = skipped && test "$DIFF_PLAN" = success '
-                      '&& test "$DIFF_RUST" = success && test "$DIFF_GO" = success', self.text)
+        self.assertIn('diff_result "$DIFF_RUST_N" "$DIFF_RUST" Rust', self.text)
+        self.assertIn('diff_result "$DIFF_GO_N" "$DIFF_GO" Go', self.text)
+        self.assertNotIn('&& test "$DIFF_RUST" = success && test "$DIFF_GO" = success', self.text)
 
 
 @unittest.skipIf(yaml is None, "no PyYAML")

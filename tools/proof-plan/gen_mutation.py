@@ -41,7 +41,17 @@ MUTPLAN_JOB = r"""
       - name: The last nightly FULL on main
         id: nightly
         run: |
-          RUN=$(gh run list --workflow nightly.yml --branch main --status success --limit 1 --json databaseId,headSha -q '.[0] | "\(.databaseId) \(.headSha)"')
+          if RUN=$(gh run list --workflow nightly.yml --branch main --status success --limit 1 --json databaseId,headSha -q '.[0] | "\(.databaseId) \(.headSha)"' 2>"$RUNNER_TEMP/nightly-list.err"); then
+            :
+          else
+            rc=$?
+            if grep -Fq 'HTTP 404: workflow nightly.yml not found on the default branch' "$RUNNER_TEMP/nightly-list.err"; then
+              echo 'No nightly.yml on the default branch: no prediction; the full mutation set remains selected.'
+              exit 0
+            fi
+            cat "$RUNNER_TEMP/nightly-list.err" >&2
+            exit "$rc"
+          fi
           set -- $RUN; echo "id=$1" >> "$GITHUB_OUTPUT"; echo "sha=$2" >> "$GITHUB_OUTPUT"
           if [ -z "$1" ]; then echo "No successful nightly on main: no prediction."; exit 0; fi
           mkdir -p "$RUNNER_TEMP/nightly"
@@ -99,7 +109,7 @@ OLD = {
 }
 
 NEW = {
-    "needs": "    needs: [scope, plan, proof-mutplan]\n",
+    "needs": "    needs: [scope, plan, proof-mutplan, proof-plan]\n",
     # the old condition, but not skipped when the prediction job failed or was skipped (then every mutant runs); the plan is still required
     "if": "    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.scope.outputs.mode == 'full' && needs.scope.outputs.engine == 'classic' }}\n",
     "verify": OLD["verify"] + r"""      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0

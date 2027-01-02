@@ -5,6 +5,7 @@
   "budget_seconds": 600,
   "fixed_seconds": 180,
   "max_shards": 24,
+  "max_total_shards": 19,
   "rust": {"seconds_per_mutant": 6},
   "go": {"seconds_per_mutant": 2}
 }

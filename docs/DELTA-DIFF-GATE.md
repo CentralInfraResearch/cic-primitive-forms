@@ -71,17 +71,18 @@ changes the test that pinned the old behaviour.
 
 ## 4. The nightly FULL
 
-**Since #94:** the nightly runs the FULL when the head of main is not the commit the last nightly FULL measured (`tools/nightly_last_full.py`;
+**Since #94:** the nightly runs when the head of main is not the commit the last nightly legacy FULL measured (`tools/nightly_last_full.py`;
 a run whose `p1` succeeded or failed counts, a cancelled one does not; any doubt runs it), instead of "development in the last 48 hours",
-which ran it twice for one commit. It reports a failed or cancelled decision, `p1` or `corpus`, not only a failure of the last two; when
-the incident becomes an issue the pushed branch is deleted. The Rust toolchain of the whole gate is one pinned version
-(`RUST_TOOLCHAIN` in `p1.yml`), raised on purpose.
+which ran it twice for one commit. It runs the legacy FULL P1 and corpus first, then proof-primary P1 sequentially on that exact event SHA.
+The final comparison checks corresponding P1 job conclusions and records summed runner seconds for both workflows. It reports a failed or
+cancelled decision, `p1`, `corpus`, `proof`, or comparison, not only a failure of the legacy jobs; when the incident becomes an issue the
+pushed branch is deleted. The Rust toolchain of the whole gate is one pinned version (`RUST_TOOLCHAIN` in `p1.yml`), raised on purpose.
 
 * A scheduled workflow, every day at **02:00 Europe/Budapest**. GitHub cron is UTC only, so it is set to 01:00 UTC for winter time
   (CET) and needs one change at the start of summer time (CEST, 00:00 UTC), unless the workflow itself checks the local hour.
 * It first checks whether `main` has commits in the last **48 hours** (two days, not one: a scheduled run can start late by an unknown amount, so the window must not depend on the hour it started); without development it ends green and says so. A manual run can force it.
-* It runs the full `p1` gate on `main` (every mutant, both languages), through a reusable workflow so that there is one definition of
-  the gate.
+* It runs the full legacy `p1` gate on `main` (every mutant, both languages) and corpus through reusable workflows, then waits for both
+  before running proof-primary P1 through its reusable workflow on the same immutable event SHA.
 * **On failure it opens a pull request.** The minimum content of the description: the identifier and URL of the failed run, the commit
   SHA, the failed jobs. The branch carries a small record file (`ci-incidents/<date>-<run id>.md`) with the same facts, because a pull
   request needs a commit. Actions must be allowed to create pull requests (a repository setting only the owner can change); without
@@ -100,7 +101,7 @@ The price is known and accepted: two pull requests that were each fine can break
 night (or at the next smoke test, for the cheap kind of breakage). The 48-hour window and the pull request about the failed run are
 what make that visible.
 
-**Implemented** in `p1.yml`: the `scope` job answers `light` to a push; `fuzz`, `seeded-defects`, `evidence-selftest`, the mutation jobs and `quality` do not run then; the unit tests, the corpus, the coverage and the parity do. The nightly FULL (`nightly.yml`, `workflow_call`) and by-hand runs stay `full`. The evidence workflow (`evidence.yml`, off) collects the `p1` runs of a commit of main as its FULL record; with a light push there is none, so it has to be pointed at the nightly run before it is switched on.
+**Implemented** in `p1.yml`: the `scope` job answers `light` to a push; `fuzz`, `seeded-defects`, `evidence-selftest`, the mutation jobs and `quality` do not run then; the unit tests, the corpus, the coverage and the parity do. Nightly runs the legacy full P1 and corpus first, then the proof-primary P1 sequentially on the same event SHA. A comparison job checks corresponding conclusions and records summed runner seconds. By-hand legacy runs stay `full`. The evidence workflow (`evidence.yml`, off) collects the `p1` runs of a commit of main as its FULL record; with a light push there is none, so it has to be pointed at the nightly run before it is switched on.
 
 Consequences for the tools, done in step S: the post-merge profile (`tools/ci-required/<repo>.post-merge.txt` of cic-factory) lists
 only the light set, and `land-chain.sh` waits for that set, not for `quality` and the mutation shards. Until S the full `p1` still runs on
@@ -112,7 +113,7 @@ The light run of 4.1 (the unit tests, the corpus, the coverage, the parity; 125 
 
 `.github/workflows/inherit.yml` (called by `p1.yml` on a push) asks `tools/inherited_tree.py`, which answers `true` only when: the commit is the merge commit of exactly one merged pull request into `main`; its tree is the tree of that pull request's head; and the newest pull request run of `p1.yml` and of `corpus.yml` on that head succeeded. The cheap jobs of `p1` (`rust`, `go`, `branch-coverage`, `quality-gate-selftest`, `quality-lines`, `parity`) wait for that answer and are skipped when it is `true`; any doubt (an API error, a rerun still running, an object that cannot be read) is `false` and they run as before. The `scope` job still runs (it only fixes the mode).
 
-What it does not touch: the `corpus` workflow, which stays unconditional on purpose (the rule `UPSTREAM_VERIFY` of `corpus_check.py` forbids an `if:` on its job, because the identity of the grammar must reproduce from the upstream bytes every time; the run is about two minutes), the nightly FULL (a lane of its own, measured with the classic tools; the answer is `false` when called from the nightly), a push that is not the merge of a pull request, and the workflows that run on a push only for their own paths (`branchcov`, `c0-selftest`). A run whose jobs were all skipped has the conclusion `skipped`, not `success`: to verify `main` after a merge, read the pull request run of the head and the equality of the trees (`inherited_tree.py` prints both), not the push run.
+What it does not touch: the `corpus` workflow, which stays unconditional on purpose (the rule `UPSTREAM_VERIFY` of `corpus_check.py` forbids an `if:` on its job, because the identity of the grammar must reproduce from the upstream bytes every time; the run is about two minutes), the sequential nightly reference-plus-proof comparison, a push that is not the merge of a pull request, and the workflows that run on a push only for their own paths (`branchcov`, `c0-selftest`). A run whose jobs were all skipped has the conclusion `skipped`, not `success`: to verify `main` after a merge, read the pull request run of the head and the equality of the trees (`inherited_tree.py` prints both), not the push run.
 
 Checked on the real merges: the last fourteen first-parent commits of `main` (squash merges of branches that were up to date) all answer `true`. The cases that must answer `false` (a tree that differs, a failed or running or missing run, a newest run that failed after an older success, a run of another head or event, two pull requests, an unmerged one) are in `tools/test_inherited_tree.py`, and eleven mutations of the decision each turn it red.
 
@@ -123,8 +124,8 @@ measures, 2.1). It no longer does: the pull request runs the diff mode, and the 
 (`quality-gate-selftest`, the seeded proof, `scope`: they show in minutes whether the gate can still fail). The full proof moves
 behind the merge:
 
-* `nightly.yml` also runs on a **push to `main` that changes `p1.yml`** (the `changed` job answers yes for a push), through the same
-  `p1` and `corpus` workflows, with `full: true` (the called `p1.yml` would otherwise read a push as `light`).
+* `nightly.yml` also runs on a **push to `main` that changes `p1.yml`** (the `changed` job answers yes for a push), through legacy `p1` and `corpus` with
+  `full: true` (the called `p1.yml` would otherwise read a push as `light`), then sequentially through proof-primary at the same event SHA.
 * It can be started by hand at any time: `gh workflow run nightly.yml -f force=true` (the same workflow, `workflow_dispatch`).
 * If it fails, a pull request is opened that carries the failed run (an issue if the repository does not allow it), as for the nightly
   run; the report names the kind: "FULL after a change of the gate workflow", "Nightly FULL" or "FULL (by hand)".

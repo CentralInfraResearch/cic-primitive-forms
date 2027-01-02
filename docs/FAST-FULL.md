@@ -10,11 +10,11 @@ step, 40 allowed) was close to its time limit. This note says what changed, what
 |---|---|---|
 | Pull request, **diff** mode (the gate is unchanged) | cargo-mutants on the lines of the diff | go-mutesting on the lines of the diff |
 | Pull request, diff mode or full mode, beside the gate | cargo-gamma on the lines of the diff, **every** family, a *shadow* (`diff-gamma`): gates nothing, survivors in the run summary. Promoting it to a gate is a separate decision, after it has run on enough pull requests to show its noise | none yet (go-mutants' `--changed` selected no mutant in the layout of this repository, see below) |
-| Pull request, **full** mode (`scope` says `engine=fast`) | cargo-gamma 0.3.0, every family but `literal`, `stmt`, `loop`, 6 shards; **and** the classic diff jobs (cargo-mutants) on the changed lines, as in a diff | go-mutants (pinned commit), profile `all`, 3 shards; **and** the classic diff jobs (go-mutesting) on the changed lines |
-| **Nightly** FULL, a run by hand, the FULL after a change of `p1.yml` (`engine=classic`) | cargo-mutants, whole tree (as before) | go-mutesting, whole tree (as before) |
+| Pull request, **full** mode (`scope` says `engine=fast`) | cargo-gamma 0.3.0, every family but `literal`, `stmt`, `loop`; shard count dynamically allocated with Rust under one shared workflow-mutation ceiling of 19, after the diff phase finishes; **and** classic diff jobs on changed lines | go-mutants (pinned commit), profile `all`; dynamically allocated with Go under the same ceiling; **and** classic diff jobs on changed lines |
+| **Nightly** FULL, a run by hand, the FULL after a change of `p1.yml` (`engine=classic`) | cargo-mutants, whole tree; dynamically allocated with Rust under the shared 19-shard workflow-mutation ceiling, reserving 8 concurrent shadow-gamma shards | go-mutesting, whole tree, dynamically allocated with Go under the same ceiling |
 | Nightly FULL, beside it | cargo-gamma with **every** family, 8 shards, a *shadow*: gates nothing, its failure is not the FULL's | none |
 
-The choice is made in one place, the `scope` job: `engine=fast` only for a pull request whose mode is `full`. A pull request is `full` when it changes a file of the
+The choice is made in one place, the `scope` job: `engine=fast` only for a pull request whose mode is `full`. The `diff` phase allocates Rust and Go shards together and reserves one slot for `diff-gamma`; it stays under 19. On a fast full run, `fast-list` waits for the diff mutation jobs to finish before starting the full-population matrices, which are also jointly capped at 19. On a classic full run, the planner reserves the eight concurrent `shadow-gamma` jobs and allocates at most 11 slots to classic Rust and Go. Tool-native shard selectors still assign every listed mutant exactly once; only worker count changes. If the combined budget binds, CI warns that the per-language time target is not met. A pull request is `full` when it changes a file of the
 gate itself (`tools/quality_gate.py`, `tools/seeded_defects.py`, `tools/fuzz_matrix.py`), an existing test line, or the shared data (`diff_gate.py scope` says why).
 The `quality` job checks that exactly the jobs of the chosen engine ran and that the other engine's did not.
 
@@ -95,7 +95,7 @@ they found survivors in new code (the diff of #107), which is why the diff mode 
 ## Required checks
 
 The required checks stay the ones that exist whatever the mode is: `quality`, `seeded-defects`, `fuzz`, and the always-present jobs (`tools/test-evidence/required-checks.json`).
-**The jobs of this change must not be required by name**: `fast-list`, `fast-mutation-rust (0..5)`, `fast-mutation-go (1..3)`, `seeded-defects-shard (0..7)`, `diff-gamma`
+**The jobs of this change must not be required by name**: `fast-list`, dynamically allocated `fast-mutation-rust` and `fast-mutation-go` shards (combined maximum 19), `seeded-defects-shard (0..7)`, `diff-gamma`
 and `shadow-gamma` exist only in some modes (a ruleset that required them would wait for a check that a diff-mode pull request never creates). They are covered by
 `quality`, which is required and which is red unless exactly the jobs of the chosen mode and engine ran and passed (`fast_ran`, `fast_not` in its first step), and by
 `seeded-defects`, which joins its shards. `diff-proof` and `patch-proof` are always there and remain the owner's question for the ruleset and the cic-factory nightly

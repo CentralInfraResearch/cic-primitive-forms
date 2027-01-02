@@ -49,6 +49,9 @@ CONSTRUCT_PROBES = {
     "go.type.generic": (
         ("a generic type formats its field; the type argument's String changes", "go-generic-type", "gentype"),
     ),
+    "go.dynamic_call": (
+        ("a function-valued variable call is marked opaque when its target changes", "go-dynamic-function", "example.com/cirdynamic"),
+    ),
 }
 CONST_GROUP = frozenset(["go.const.implicit_repeat", "go.const.iota", "go.const.group"])
 # (name, directory of the pair, package, the test)
@@ -95,11 +98,25 @@ def _construct_probes_uncached(binary, args):
     for construct, ps in CONSTRUCT_PROBES.items():
         out[construct] = []
         for name, directory, pkg in ps:
-            ka, kb = (_key(binary, args, directory, s, pkg, "TestG") for s in "ab")
+            test_name = "TestRun" if construct == "go.dynamic_call" else "TestG"
+            ka, kb = (_key(binary, args, directory, s, pkg, test_name) for s in "ab")
             semantic = _passes(directory, "a") and not _passes(directory, "b")
-            out[construct].append((name, bool(semantic and ka and kb and ka != kb),
-                                   "the value moves (pass -> fail): %s; key moves: %s" % (semantic, ka != kb)))
+            opaque = True
+            if construct == "go.dynamic_call":
+                opaque = all(_has_dynamic_call(binary, args, directory, state) for state in "ab")
+            out[construct].append((name, bool(semantic and ka and kb and ka != kb and opaque),
+                                   "the value moves (pass -> fail): %s; key moves: %s; opaque mark: %s" % (semantic, ka != kb, opaque)))
     return out
+
+
+@functools.lru_cache(maxsize=None)
+def _has_dynamic_call(binary, args, directory, state):
+    """The fixture's unchanged Run object must expose the qualified opaque marker."""
+    d = os.path.join(TD, directory, state)
+    graph = json.loads(subprocess.run([os.path.abspath(binary), *args, "."], cwd=d, check=True,
+                                      capture_output=True, text=True).stdout)
+    return any(n.get("id", "").endswith(".Run") and "go.dynamic_call" in n.get("constructs", []) and n.get("opaque")
+               for n in graph.get("nodes", []))
 
 
 def probes(binary, args=()):
