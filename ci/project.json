@@ -253,5 +253,8 @@
    "run": "rustup toolchain install nightly-2026-10-17 --profile minimal --component llvm-tools-preview\nexport RUSTUP_TOOLCHAIN=nightly-2026-10-17 CIC_FORMS_ROOT=\"$PWD\"\nmkdir -p \"$RUNNER_TEMP/bc\"\n(\nset -e\nmkdir -p \"$RUNNER_TEMP/bc\"\n(cd tools/branchcov/go && go build -o \"$RUNNER_TEMP/bc/gobranch\" ./cmd/gobranch)\n(cd tools/branchcov/rust && CARGO_TARGET_DIR=\"$RUNNER_TEMP/bc/rt\" cargo build --release --locked)\n)\n(\nBC=\"$RUNNER_TEMP/bc\"\nCOMMIT=$(git rev-parse HEAD)\n(cd go && GOFLAGS='-run=^TestTheDefaultLimitsAreThePublishedOnes$' \"$BC/gobranch\" run -C . -o \"$BC/go-reduced.json\")\nCARGO_TARGET_DIR=\"$BC/rust-sample\" \"$BC/rt/release/rustbranch\" run --dir rust --out \"$BC/rust-reduced.json\" -- --test behaviour\nfor l in go rust; do\n  python3 tools/branchcov/adapter.py $l --run \"$BC/$l-reduced.json\" --root . --module-dir $l \\\n    --scope coverage/scope.yaml --commit \"$COMMIT\" --out \"$BC/$l-reduced-report.json\"\ndone\nset +e\nOUT=$(python3 tools/coverage_gate.py check --root . --scope coverage/scope.yaml --tools coverage/tools.yaml \\\n  --commit \"$COMMIT\" --report rust=\"$BC/rust-reduced-report.json\" --report go=\"$BC/go-reduced-report.json\")\nRC=$?\necho \"$OUT\"\ntest \"$RC\" -eq 1\necho \"$OUT\" | grep -q \"FAIL rust BELOW_THRESHOLD\"\necho \"$OUT\" | grep -q \"FAIL go BELOW_THRESHOLD\"\n)"
   }
  ],
- "fuzz_seconds": 60
+ "fuzz_seconds": 60,
+ "stack_runners": {
+  "mutation-go": 10
+ }
 }
