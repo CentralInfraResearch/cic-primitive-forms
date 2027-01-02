@@ -109,7 +109,6 @@ fn write_string(out: &mut Vec<u8>, s: &str) {
             '\u{09}' => out.extend_from_slice(b"\\t"),
             '\u{0A}' => out.extend_from_slice(b"\\n"),
             '\u{0C}' => out.extend_from_slice(b"\\f"),
-            '\u{0D}' => out.extend_from_slice(b"\\r"),
             '\u{00}'..='\u{1F}' | '<' | '>' | '&' | '\u{2028}' | '\u{2029}' => {
                 out.extend_from_slice(format!("\\u{:04x}", ch as u32).as_bytes());
             }
