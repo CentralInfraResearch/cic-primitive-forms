@@ -39,7 +39,7 @@ type CanonicalError struct{ Reason string }
 // Error is "no canonical bytes: " and the reason.
 func (e *CanonicalError) Error() string { return "no canonical bytes: " + e.Reason }
 
-// CanonicalBytes returns the canonical bytes of n (A1-A6).
+// CanonicalBytes returns the canonical bytes of n (A1-A6); the same node gives the same bytes.
 func CanonicalBytes(n *Node) ([]byte, error) {
 	var b strings.Builder
 	if err := writeValueBytes(&b, n); err != nil {
