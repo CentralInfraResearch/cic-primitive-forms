@@ -56,3 +56,11 @@ A check in `ci/project.json` may name `paths` (changed files) and `reaches` (reg
 The parity and proof checks reach their dump tests, so a change runs only those whose dump test depends on it. Measured on the graph of
 this repository: this separates the Go operations well, while every Rust dump test reaches nearly all of `rust/src`, so a Rust change
 runs practically all of them. The evaluator has no DAG and requires checks by `paths` only. A pattern that names no object stops the plan.
+
+## Taking over the gate's verdict, and the first gate
+
+A push to `main` runs nothing when the merged tree is bit for bit the tree the gate judged, the merge did not change the CI, and the
+latest `gate` check on the pull request head was written by the gate App with success (`ci/inherit.py`). An inherited run has no CI root
+and scanned nothing, so a release needs a manual full run first. Long fuzzing and the fault cases then run in the nightly and in releases.
+
+`docgate` is the first step of the plan job: an undocumented declaration stops the run before any stack starts.
