@@ -49,3 +49,10 @@ A required check is one of the twelve the upstream `main` demands today.
 - The twelve required check names: the new CI reports one check (`gate`, from the App). The owner changes the ruleset at step 5.
 - The GitHub App, the `gate` environment and its key have to be set up on the fork, later on upstream.
 - The number of mutants and the time of a run on this repository are not measured yet.
+
+## Selecting the declared checks
+
+A check in `ci/project.json` may name `paths` (changed files) and `reaches` (regular expressions on the affected objects of the DAG).
+The parity and proof checks reach their dump tests, so a change runs only those whose dump test depends on it. Measured on the graph of
+this repository: this separates the Go operations well, while every Rust dump test reaches nearly all of `rust/src`, so a Rust change
+runs practically all of them. The evaluator has no DAG and requires checks by `paths` only. A pattern that names no object stops the plan.
