@@ -1,5 +1,6 @@
 """The decisions of the Planner, the stacks and the evaluator, without any toolchain."""
 import datetime
+import argparse
 import json
 import os
 import re
@@ -187,6 +188,64 @@ class Project(unittest.TestCase):
             self.assertTrue(quality.run_check(quality.checks(set(), True)[0], ".")[0])
         finally:
             quality.project.CONF["checks"] = declared
+
+
+class Dealing(unittest.TestCase):
+    def test_a_runner_that_gets_no_work_does_not_prepare(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            chunks = [[{"id": "a", "weight": 1}]]
+            header = {"take_mode": "fixed", "runners": 2, "items_digest": stacks.digest(chunks)}
+            with open(os.path.join(tmp, "unit-go.json"), "w") as f:
+                json.dump({"header": header, "chunks": chunks}, f)
+            a = argparse.Namespace(stacks=tmp, stack="unit-go", runner=1, remote="none", namespace="n", out=os.path.join(tmp, "out"))
+            with mock.patch.object(pipeline, "prepare") as prepare:
+                pipeline.runner(a)
+            prepare.assert_not_called()
+            with open(os.path.join(tmp, "out", "unit-go-1.json")) as f:
+                self.assertEqual(json.load(f)["results"], [])
+
+    def test_a_stack_can_have_its_own_ceiling_of_runners(self):
+        items = [{"id": str(n), "weight": 100000} for n in range(9)]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(stacks.STACK_RUNNERS, {"x": 2}):
+            self.assertEqual(stacks.close("x", items, {}, tmp)["runners"], 2)
+
+
+class Feeding(unittest.TestCase):
+    def test_a_large_object_is_measured_in_even_parts(self):
+        mutants = ["m%02d" % n for n in range(17)]
+        got = stacks.parts("go:p.f", mutants, 8)
+        self.assertEqual([i for i, _ in got], ["go:p.f [1/3]", "go:p.f [2/3]", "go:p.f [3/3]"])
+        self.assertEqual(sorted(m for _, p in got for m in p), mutants)
+        self.assertEqual([len(p) for _, p in got], [6, 6, 5])
+        self.assertEqual(stacks.parts("go:p.f", mutants[:8], 8), [("go:p.f", mutants[:8])])
+
+    def test_small_items_are_grouped_until_the_threads_have_work(self):
+        item = lambda n, k: {"id": str(n), "mutants": ["%s-%d" % (n, x) for x in range(k)]}
+        parts = iter([[item(1, 2)], [item(2, 1)], [item(3, 9)], [item(4, 1)]])
+        self.assertEqual([[i["id"] for i in g] for g in pipeline.grouped(parts, 8)], [["1", "2", "3"], ["4"]])
+        self.assertEqual(list(pipeline.grouped(iter([]), 8)), [])
+
+    def test_the_answer_of_a_group_is_split_by_mutant(self):
+        answer = {"mutants": [{"id": "a", "status": "KILLED"}, {"id": "b", "status": "LIVED", "widened": True}]}
+        of = lambda m: pipeline.judged({"id": m, "mutants": [m], "tests": [], "where": {}}, answer)
+        self.assertEqual(of("a")[2], {"total": 1, "bad": 0})
+        self.assertEqual(of("b")[2], {"total": 1, "bad": 1})
+        self.assertIn("1 widened", of("b")[1])
+        self.assertIn("0 widened", of("a")[1])
+        self.assertEqual(of("missing")[2], {"total": 1, "bad": 1})
+
+    def test_a_check_is_selected_by_what_the_change_reaches(self):
+        declared = [{"id": "edit", "run": "true", "reaches": ["TestDumpEdit"]}, {"id": "docs", "run": "true", "paths": ["docs/"]},
+                    {"id": "always", "run": "true"}]
+        with mock.patch.dict(quality.project.CONF, checks=declared):
+            ids = lambda *a: [c["id"] for c in quality.checks(*a)]
+            self.assertEqual(ids({"go/x.go"}, False, ["go:p.TestDumpEditOutcomes"]), ["check:edit", "check:always"])
+            self.assertEqual(ids({"go/x.go"}, False, ["go:p.TestOther"]), ["check:always"])
+            self.assertEqual(ids({"docs/a"}, False, []), ["check:docs", "check:always"])
+            self.assertEqual(len(ids(set(), True)), 3)
+            quality.check_reaches(["go:p.TestDumpEditOutcomes"])
+            with self.assertRaises(RuntimeError):
+                quality.check_reaches(["go:p.TestRenamed"])
 
 
 class Shards(unittest.TestCase):
@@ -381,9 +440,10 @@ class Stacks(unittest.TestCase):
         self.assertEqual(tests, {"go:p.a": ["TestA"], "file:go/a.go": []})
 
     def test_the_rust_selection_arguments(self):
-        self.assertEqual(pipeline.selection([]), [])
+        every = ["--test-tool=nextest", "--", "--no-tests=pass"]   # a filter that finds nothing must not kill the mutant
+        self.assertEqual(pipeline.selection([]), every)
         self.assertEqual(pipeline.selection([{"target": "node", "test": "same"}, {"target": None, "test": "m::t"}]),
-                         ["--", "--lib", "--test", "node", "--", "--exact", "m::t", "same"])
+                         every + ["--lib", "--test", "node", "-E", "test(=m::t) | test(=same)"])
 
     def test_the_digest_side_of_an_operation_selects_it_too(self):
         sample_config(self)
