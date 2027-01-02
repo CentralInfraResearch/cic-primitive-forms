@@ -150,3 +150,14 @@ func writeValueEscape(b *strings.Builder, r rune) {
 		b.WriteByte(hexDigits[(r>>shift)&0xf])
 	}
 }
+
+// CanonicalKind names the canonical form a value of kind k takes.
+func CanonicalKind(k Kind) string {
+	if k == KindSeq {
+		return "array"
+	}
+	if k == KindMap {
+		return "object"
+	}
+	return "scalar"
+}
