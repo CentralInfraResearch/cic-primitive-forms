@@ -15,7 +15,7 @@ on:
         options: [full, nightly]
         default: full
   push:
-    branches: ["main", "ci/migration"]   # ci/migration: only while the CI is being moved
+    branches: ["main"]
   schedule:
     - cron: "0 1 * * *"
 permissions:
